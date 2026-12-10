@@ -18,12 +18,6 @@ const adapters: readonly BundlerAdapter[] = [
   esbuildAdapter,
 ];
 
-function filterUnexpectedWarnings(warnings: readonly string[]): readonly string[] {
-  return warnings.filter((message) => {
-    return !message.includes("Sourcemap is likely to be incorrect");
-  });
-}
-
 function hasRuntimeProxyModule(modules: readonly string[]): boolean {
   return modules.some((moduleId) => {
     return (
@@ -57,7 +51,7 @@ describe.each(adapters)("$name E2E", (adapter) => {
       usePlugin: true,
     });
 
-    expect(filterUnexpectedWarnings(result.warnings)).toStrictEqual([]);
+    expect(result.warnings).toStrictEqual([]);
     expect(hasRuntimeProxyModule(result.bundledModules)).toBe(false);
     expect(result.code).not.toContain("RUNTIME_VALUE_MUST_NOT_BE_EVALUATED");
     expect(result.exports.results).toStrictEqual({
@@ -82,6 +76,7 @@ describe.each(adapters)("$name E2E", (adapter) => {
     const withPlugin = await adapter.build({ entry, usePlugin: true });
     const withoutPlugin = await adapter.build({ entry, usePlugin: false });
 
+    expect(withPlugin.warnings).toStrictEqual([]);
     expect(withPlugin.exports.parity).toStrictEqual(withoutPlugin.exports.parity);
   });
 
@@ -91,7 +86,7 @@ describe.each(adapters)("$name E2E", (adapter) => {
       usePlugin: true,
     });
 
-    expect(filterUnexpectedWarnings(result.warnings)).toStrictEqual([]);
+    expect(result.warnings).toStrictEqual([]);
     expect(hasRuntimeProxyModule(result.bundledModules)).toBe(true);
     expect(result.exports.mixedResults).toStrictEqual({
       folded: "id",
@@ -111,9 +106,10 @@ describe.each(adapters)("$name E2E", (adapter) => {
       usePlugin: true,
     });
 
-    expect(filterUnexpectedWarnings(result.warnings)).toStrictEqual([]);
+    expect(result.warnings).toStrictEqual([]);
     expect(result.exports.tsxResult).toStrictEqual({
       view: { tag: "div", field: "name" },
+      transformedToken: "SOURCEMAP_TRANSFORMED_MARKER",
       helperPath: ["route", "segment"],
       untouched: {
         label: "UNTOUCHED_MODULE",
@@ -126,10 +122,14 @@ describe.each(adapters)("$name E2E", (adapter) => {
     expect(rawMap.version).toBe(3);
 
     const traceMap = new TraceMap(rawMap);
-    const pos = findTokenPosition(result.code, "SOURCEMAP_UNTOUCHED_MARKER");
-    const original = originalPositionFor(traceMap, pos);
+    const untouchedPos = findTokenPosition(result.code, "SOURCEMAP_UNTOUCHED_MARKER");
+    const untouchedOriginal = originalPositionFor(traceMap, untouchedPos);
+    expect(untouchedOriginal.source).toMatch(/untouched\.ts$/);
+    expect(untouchedOriginal.line).toBe(5);
 
-    expect(original.source).toMatch(/untouched\.ts$/);
-    expect(original.line).toBe(5);
+    const transformedPos = findTokenPosition(result.code, "SOURCEMAP_TRANSFORMED_MARKER");
+    const transformedOriginal = originalPositionFor(traceMap, transformedPos);
+    expect(transformedOriginal.source).toMatch(/entry\.tsx$/);
+    expect(transformedOriginal.line).toBe(23);
   });
 });

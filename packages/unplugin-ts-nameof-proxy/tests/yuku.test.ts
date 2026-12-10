@@ -1,19 +1,22 @@
 import { expect, test } from "vitest";
 
 import { unplugin } from "../src";
-import { transform } from "../src/core";
+import { type TransformOutput, transform } from "../src/core";
 
-type RawPlugin = {
-  transformInclude?: (id: string) => boolean;
-  transform?: (code: string, id: string) => Promise<string | null> | string | null;
+type RollupTransformResult = TransformOutput | null | undefined;
+
+type RollupPluginWithTransform = {
+  transform?: {
+    handler: (code: string, id: string) => Promise<RollupTransformResult> | RollupTransformResult;
+  };
 };
 
-function createPlugin(): RawPlugin {
-  return unplugin.raw({}, { framework: "rollup", versions: {} }) as RawPlugin;
+function createRollupPlugin(): RollupPluginWithTransform {
+  return unplugin.rollup() as RollupPluginWithTransform;
 }
 
 test("transforms aliased imports while respecting shadowed bindings", () => {
-  const output = transform(
+  const result = transform(
     `
     import { nameOf as fieldName } from "ts-nameof-proxy";
     fieldName((value) => value["name"][0]);
@@ -24,12 +27,12 @@ test("transforms aliased imports while respecting shadowed bindings", () => {
     "example.ts",
   );
 
-  expect(output).toContain('"0";');
-  expect(output).toContain("return fieldName((value) => value.name);");
+  expect(result?.code).toContain('"0";');
+  expect(result?.code).toContain("return fieldName((value) => value.name);");
 });
 
 test("transforms all six APIs in single-arg and two-arg forms", () => {
-  const output = transform(
+  const result = transform(
     `
     import {
       nameOf,
@@ -50,25 +53,58 @@ test("transforms all six APIs in single-arg and two-arg forms", () => {
     "example.ts",
   );
 
-  expect(output).toContain('a = "first"');
-  expect(output).toContain('b = ["first", "last"]');
-  expect(output).toContain('c = ["user", "first"]');
-  expect(output).toContain('d = [["user", "last"]]');
-  expect(output).toContain(`e = "['user']['first']"`);
-  expect(output).toContain(`f = ["['user']['first']", "['user']['last']"]`);
+  expect(result?.code).toContain('a = "first"');
+  expect(result?.code).toContain('b = ["first","last"]');
+  expect(result?.code).toContain('c = ["user","first"]');
+  expect(result?.code).toContain('d = [["user","last"]]');
+  expect(result?.code).toContain(`e = "['user']['first']"`);
+  expect(result?.code).toContain(`f = ["['user']['first']","['user']['last']"]`);
 });
 
 test("transforms parenthesized sequence selectors", () => {
-  const output = transform(`
+  const result = transform(`
     import { namesOf } from "ts-nameof-proxy";
     namesOf((value) => ((value.profile.first, value.profile.last)));
   `);
 
-  expect(output).toContain('["first", "last"]');
+  expect(result?.code).toContain('["first","last"]');
+});
+
+test("skips inner foldable calls inside an already-folded call without overlap", () => {
+  const result = transform(`
+    import { nameOf } from "ts-nameof-proxy";
+    const result = nameOf(nameOf((m) => m.a), (m) => m.b);
+  `);
+
+  expect(result?.code).toContain('const result = "b";');
+});
+
+test("emits a V3 source map and preserves comments and untouched lines verbatim", () => {
+  const source = [
+    "// leading comment with 中文",
+    `import { nameOf } from "ts-nameof-proxy";`,
+    `const untouched = 'single quotes preserved';`,
+    `const folded = nameOf((value) => value.profile.name);`,
+  ].join("\n");
+
+  const result = transform(source, "/src/example.ts?v=1#hash");
+
+  expect(result).not.toBeNull();
+  expect(result!.code).toBe(
+    [
+      "// leading comment with 中文",
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `const untouched = 'single quotes preserved';`,
+      `const folded = "name";`,
+    ].join("\n"),
+  );
+  expect(result!.map.version).toBe(3);
+  expect(result!.map.sources).toStrictEqual(["/src/example.ts"]);
+  expect(result!.map.sourcesContent).toStrictEqual([source]);
 });
 
 test("supports TypeScript and TSX inputs including query suffixes", async () => {
-  const plugin = createPlugin();
+  const plugin = createRollupPlugin();
   const tsxCode = `
     import { nameOf } from "ts-nameof-proxy";
     type User = { name: string };
@@ -76,14 +112,19 @@ test("supports TypeScript and TSX inputs including query suffixes", async () => 
   `;
 
   const directOutput = transform(tsxCode, "example.tsx");
-  const pluginOutput = await plugin.transform?.(tsxCode, "/src/example.tsx?v=123#hash");
+  const pluginOutput = await plugin.transform?.handler.call(
+    {},
+    tsxCode,
+    "/src/example.tsx?v=123#hash",
+  );
 
-  expect(directOutput).toContain('<div>{"name"}</div>');
-  expect(pluginOutput).toContain('<div>{"name"}</div>');
+  expect(directOutput?.code).toContain('<div>{"name"}</div>');
+  expect(pluginOutput?.code).toContain('<div>{"name"}</div>');
+  expect(pluginOutput?.map.sources).toStrictEqual(["/src/example.tsx"]);
 });
 
 test("ignores type-only imports", () => {
-  const output = transform(
+  const result = transform(
     `
     import type { NameSelector, nameOf } from "ts-nameof-proxy";
     import { type pathOf } from "ts-nameof-proxy";
@@ -94,8 +135,7 @@ test("ignores type-only imports", () => {
     "example.ts",
   );
 
-  expect(output).toContain("fake.nameOf");
-  expect(output).toContain("pathOf(");
+  expect(result).toBeNull();
 });
 
 test("preserves parse failures", () => {
@@ -105,22 +145,28 @@ test("preserves parse failures", () => {
 });
 
 test("filters supported module ids and skips files without runtime import", async () => {
-  const plugin = createPlugin();
+  const plugin = createRollupPlugin();
+  const transformCode = `import { nameOf } from "ts-nameof-proxy"; nameOf((value) => value.name);`;
 
-  expect(plugin.transformInclude?.("/src/example.ts")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.tsx?v=123")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.mts")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.cts")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.mjs")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.cjs#hash")).toBe(true);
-  expect(plugin.transformInclude?.("/src/example.css")).toBe(false);
-  expect(plugin.transformInclude?.("/app/node_modules/pkg/index.ts")).toBe(false);
+  for (const id of [
+    "/src/example.ts",
+    "/src/example.tsx?v=123",
+    "/src/example.mts",
+    "/src/example.mjs",
+  ]) {
+    const output = await plugin.transform?.handler.call({}, transformCode, id);
+    expect(output?.code).toContain('"name";');
+  }
+
+  const cjsCode = `/* ts-nameof-proxy */\nconst marker = "cjs";`;
+  for (const id of ["/src/example.cts", "/src/example.cjs#hash"]) {
+    expect(await plugin.transform?.handler.call({}, cjsCode, id)).toBeNull();
+  }
+
+  for (const excludedId of ["/src/example.css", "/app/node_modules/pkg/index.ts"]) {
+    expect(await plugin.transform?.handler.call({}, transformCode, excludedId)).toBeUndefined();
+  }
 
   const untouched = `export const marker = "hello";`;
-  expect(await plugin.transform?.(untouched, "/src/untouched.ts")).toBeNull();
-
-  const code = `import { nameOf } from "ts-nameof-proxy"; nameOf((value) => value.name);`;
-  expect(await plugin.transform?.(code, "/src/example.ts")).toBe(
-    transform(code, "/src/example.ts"),
-  );
+  expect(await plugin.transform?.handler.call({}, untouched, "/src/untouched.ts")).toBeUndefined();
 });

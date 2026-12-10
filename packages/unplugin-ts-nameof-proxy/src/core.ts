@@ -1,9 +1,12 @@
+import type { Expression, MemberExpression } from "@yuku-toolchain/types";
+import MagicString, { type SourceMap } from "magic-string";
 import { Analyzer, type Import, SymbolFlags } from "yuku-analyzer";
-import { b, is } from "yuku-ast";
-import { print } from "yuku-codegen";
-import type { ArrayExpression, Expression, MemberExpression, StringLiteral } from "yuku-parser";
 
 const moduleSource = "ts-nameof-proxy";
+
+function stripQueryAndHash(id: string): string {
+  return id.replace(/[?#].*$/, "");
+}
 
 function toPathString(path: string[]) {
   return `['${path.join("']['")}']`;
@@ -49,28 +52,24 @@ function isFunctionImport(imported: Import): imported is FunctionImport {
   );
 }
 
-// Build literal nodes recursively instead of generating JavaScript source text.
-function propertiesToAst(
-  properties: string | string[] | string[][],
-): ArrayExpression | StringLiteral {
-  if (typeof properties === "string") {
-    return b.stringLiteral(properties);
-  }
-  return b.arrayExpression(properties.map(propertiesToAst));
+function isMemberExpression(expr: Expression): expr is MemberExpression {
+  return expr.type === "MemberExpression";
 }
 
 /**
  * A selector can only be folded when every property is known statically.
  * Dot access plus string and numeric indexes are safe; dynamic indexes such as
- * `value[key]` return `undefined` and leave the original call untouched.
+ * `value[key]` and private fields return `undefined` and leave the original
+ * call untouched.
  */
 function getMemberExpressionProperty(expr: MemberExpression): string | undefined {
-  if (is.StaticMemberExpression(expr)) {
+  if (!expr.computed && expr.property.type === "Identifier") {
     return expr.property.name;
   }
   if (
-    is.ComputedMemberExpression(expr) &&
-    (is.StringLiteral(expr.property) || is.NumericLiteral(expr.property))
+    expr.computed &&
+    expr.property.type === "Literal" &&
+    (typeof expr.property.value === "string" || typeof expr.property.value === "number")
   ) {
     return String(expr.property.value);
   }
@@ -84,7 +83,7 @@ function getMemberExpressionPath(expr: MemberExpression): string[] | undefined {
   if (property === undefined) {
     return undefined;
   }
-  if (is.MemberExpression(expr.object)) {
+  if (expr.object.type === "MemberExpression") {
     const parentPath = getMemberExpressionPath(expr.object);
     return parentPath && [...parentPath, property];
   }
@@ -92,7 +91,7 @@ function getMemberExpressionPath(expr: MemberExpression): string[] | undefined {
 }
 
 function unwrapParentheses(expression: Expression): Expression {
-  return is.ParenthesizedExpression(expression)
+  return expression.type === "ParenthesizedExpression"
     ? unwrapParentheses(expression.expression)
     : expression;
 }
@@ -105,25 +104,25 @@ function unwrapParentheses(expression: Expression): Expression {
  * stays in place rather than producing a partial result.
  */
 function getSelectorPaths(selector: Expression): string[][] | undefined {
-  if (!is.ArrowFunctionExpression(selector)) {
+  if (selector.type !== "ArrowFunctionExpression") {
     return undefined;
   }
 
   const [parameter] = selector.params;
-  if (!is.Identifier(parameter)) {
+  if (parameter?.type !== "Identifier") {
     return undefined;
   }
 
-  if (!is.Expression(selector.body)) {
+  if (selector.body.type === "BlockStatement") {
     return undefined;
   }
 
   const body = unwrapParentheses(selector.body);
-  const memberExpressions = is.MemberExpression(body)
+  const memberExpressions = isMemberExpression(body)
     ? [body]
-    : is.SequenceExpression(body) &&
+    : body.type === "SequenceExpression" &&
         body.expressions.length > 0 &&
-        body.expressions.every(is.MemberExpression)
+        body.expressions.every(isMemberExpression)
       ? body.expressions
       : undefined;
   if (!memberExpressions) {
@@ -138,20 +137,27 @@ function getSelectorPaths(selector: Expression): string[][] | undefined {
 }
 
 function getRootIdentifier(expr: MemberExpression): string | undefined {
-  if (is.Identifier(expr.object)) {
+  if (expr.object.type === "Identifier") {
     return expr.object.name;
   }
-  return is.MemberExpression(expr.object) ? getRootIdentifier(expr.object) : undefined;
+  return expr.object.type === "MemberExpression" ? getRootIdentifier(expr.object) : undefined;
+}
+
+export interface TransformOutput {
+  readonly code: string;
+  readonly map: SourceMap;
 }
 
 /**
  * Parse and analyze the module once, then replace recognized compile-time API
- * calls with literal AST nodes. Parser diagnostics are surfaced as syntax
- * errors so invalid source is never silently reprinted.
+ * calls in-place with JSON literals and emit an accurate V3 source map.
+ * Parser diagnostics are surfaced as syntax errors so invalid source is never
+ * silently skipped, and untouched modules return `null`.
  */
-export function transform(code: string, id = "source.ts"): string {
+export function transform(code: string, id = "source.ts"): TransformOutput | null {
+  const cleanId = stripQueryAndHash(id);
   const analyzer = new Analyzer();
-  const module = analyzer.addFile(id, code, { attachComments: true });
+  const module = analyzer.addFile(cleanId, code);
   const diagnostic = module.diagnostics.find(({ severity }) => severity === "error");
   if (diagnostic) {
     throw new SyntaxError(diagnostic.message);
@@ -162,10 +168,15 @@ export function transform(code: string, id = "source.ts"): string {
     .filter(isFunctionImport)
     .map(({ local, name }) => [local, name] as const);
   const imports = new Map(importEntries);
+  if (imports.size === 0) {
+    return null;
+  }
+
+  const s = new MagicString(code);
 
   module.walk({
     CallExpression(node, context) {
-      if (!is.Identifier(node.callee)) {
+      if (node.callee.type !== "Identifier") {
         return;
       }
 
@@ -178,22 +189,31 @@ export function transform(code: string, id = "source.ts"): string {
       // The APIs support both `api(selector)` and `api(object, selector)`;
       // only the selector carries the property path to fold.
       const selector = node.arguments[1] ?? node.arguments[0];
-      if (!selector || !is.Expression(selector)) {
+      if (!selector || selector.type === "SpreadElement") {
         return;
       }
 
       const paths = getSelectorPaths(selector);
       if (paths) {
         const properties = propertiesMappers[functionName](paths);
-        const node = propertiesToAst(properties);
         // The proxy call is compile-time only: replace the complete call, not
         // just its selector, with the literal value it represents.
-        context.replace(node as unknown as Parameters<typeof context.replace>[0]);
+        s.overwrite(node.start, node.end, JSON.stringify(properties));
+        context.skip();
       }
     },
   });
 
-  // Reprint the modified module while retaining source comments and the
-  // package's double-quote output convention.
-  return print(module.ast, { comments: true, quotes: "double" }).code;
+  if (!s.hasChanged()) {
+    return null;
+  }
+
+  return {
+    code: s.toString(),
+    map: s.generateMap({
+      source: cleanId,
+      hires: true,
+      includeContent: true,
+    }),
+  };
 }

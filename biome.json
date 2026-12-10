@@ -65,6 +65,16 @@
       }
     },
     {
+      "includes": ["packages/unplugin-ts-nameof-proxy/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noNonNullAssertion": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/unplugin-ts-nameof-proxy/tests/e2e/fixtures/**"],
       "linter": {
         "enabled": false

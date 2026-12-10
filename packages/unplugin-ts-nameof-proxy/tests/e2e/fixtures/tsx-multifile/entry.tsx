@@ -20,6 +20,7 @@ namespace h {
 
 export const tsxResult = {
   view: <div data-field={nameOf<User>((user) => user.name)} />,
+  transformedToken: "SOURCEMAP_TRANSFORMED_MARKER",
   helperPath,
   untouched: getUntouchedMarker(),
 };
