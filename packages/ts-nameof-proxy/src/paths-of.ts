@@ -6,20 +6,20 @@ import { last } from "./utils";
  * pathsOf(student, (s) => (s.age, s.name.length));  // [["age"], ["name", "length"]]
  * pathsOf<Student>((s) => (s.age, s.name.length));  // [["age"], ["name", "length"]]
  */
-export function pathsOf<T>(callback: NameSelector<T>): string[][];
-export function pathsOf<T>(obj: T, callback?: NameSelector<T>): string[][];
+export function pathsOf<T>(selector: NameSelector<T>): string[][];
+export function pathsOf<T>(obj: T, selector?: NameSelector<T>): string[][];
 
 export function pathsOf<T>(
-	arg1: T | NameSelector<T>,
-	arg2?: NameSelector<T>
+	objOrSelector: T | NameSelector<T>,
+	selectorOrNil?: NameSelector<T>
 ): string[][] {
 	const paths: string[][] = [];
 	const handler = generateProxyHandler(paths, true);
 	const proxy = new Proxy(emptyObj, handler);
-	const callback = (
-		typeof arg2 === "function" ? arg2 : arg1
+	const selector = (
+		typeof selectorOrNil === "function" ? selectorOrNil : objOrSelector
 	) as NameSelector<T>;
-	callback(proxy as T);
+	selector(proxy as T);
 	return paths;
 }
 
