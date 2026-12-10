@@ -4,7 +4,7 @@ import { nameOf, namesOf, pathOf, pathsOf, pathStringOf, pathStringsOf } from "t
 `;
 
 function withImportStatements(code: string) {
-	return importStatements + code;
+  return importStatements + code;
 }
 
 export const codeToOptimize = withImportStatements(`

@@ -1,4 +1,4 @@
-import { Analyzer, SymbolFlags, type Import } from "yuku-analyzer";
+import { Analyzer, type Import, SymbolFlags } from "yuku-analyzer";
 import { b, is } from "yuku-ast";
 import { print } from "yuku-codegen";
 import type { ArrayExpression, Expression, MemberExpression, StringLiteral } from "yuku-parser";
@@ -144,7 +144,6 @@ function getRootIdentifier(expr: MemberExpression): string | undefined {
   return is.MemberExpression(expr.object) ? getRootIdentifier(expr.object) : undefined;
 }
 
-
 /**
  * Parse and analyze the module once, then replace recognized compile-time API
  * calls with literal AST nodes. Parser diagnostics are surfaced as syntax
@@ -185,11 +184,11 @@ export function transform(code: string, id = "source.ts"): string {
 
       const paths = getSelectorPaths(selector);
       if (paths) {
-        const properties = propertiesMappers[functionName](paths)
-        const node = propertiesToAst(properties)
+        const properties = propertiesMappers[functionName](paths);
+        const node = propertiesToAst(properties);
         // The proxy call is compile-time only: replace the complete call, not
         // just its selector, with the literal value it represents.
-        context.replace(node);
+        context.replace(node as unknown as Parameters<typeof context.replace>[0]);
       }
     },
   });

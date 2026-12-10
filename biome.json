@@ -63,6 +63,12 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/unplugin-ts-nameof-proxy/tests/e2e/fixtures/**"],
+      "linter": {
+        "enabled": false
+      }
     }
   ]
 }
