@@ -8,6 +8,7 @@
     "target": "ESNext",
     "allowJs": true,
     "moduleResolution": "bundler",
+    "rewriteRelativeImportExtensions": true,
     "strictNullChecks": true,
     "resolveJsonModule": true,
     "noEmitOnError": true,

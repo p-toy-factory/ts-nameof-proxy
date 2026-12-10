@@ -6,13 +6,23 @@ Type safely generate property name or path of variable, referenced properties ca
 
 ## Install
 
+Install from npm:
+
 ```
 npm install ts-nameof-proxy
+```
+
+Or install from JSR:
+
+```
+npx jsr add @pcp/ts-nameof-proxy
 ```
 
 ## Usage
 
 ```ts
+import { nameOf, namesOf, pathOf, pathStringOf, pathStringsOf, pathsOf } from "ts-nameof-proxy";
+
 nameOf(student, (s) => s.age); // "age"
 nameOf(student, (s) => s.name.length); // "length"
 nameOf<Student>((s) => s.name.length); // "length"
@@ -32,6 +42,13 @@ pathsOf<Student>((s) => (s.age, s.name.length)); // [["age"], ["name", "length"]
 
 pathStringsOf(student, (s) => (s.name, s.name.firstName[0])); // ["['name']", "['name']['firstName']['0']"]
 pathStringsOf<Student>((s) => (s.name, s.name.firstName[0])); // ["['name']", "['name']['firstName']['0']"]
+```
+
+When installed from JSR, import the same API from the JSR package name:
+
+```ts
+import { nameOf } from "@pcp/ts-nameof-proxy";
+import { pathStringOf, pathStringsOf } from "@pcp/ts-nameof-proxy/strict";
 ```
 
 ### Strict entry (`ts-nameof-proxy/strict`)

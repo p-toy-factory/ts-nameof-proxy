@@ -1,5 +1,5 @@
-import type { NameSelector } from "../types";
-import { pathStringsOf } from "./path-strings-of";
+import type { NameSelector } from "../types.ts";
+import { pathStringsOf } from "./path-strings-of.ts";
 
 /**
  * @example

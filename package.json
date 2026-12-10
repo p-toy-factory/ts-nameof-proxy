@@ -15,7 +15,9 @@
     "lint": "pnpm -C packages/ts-nameof-proxy run lint",
     "lint:fix": "pnpm -C packages/ts-nameof-proxy run lint:fix",
     "test": "pnpm -C packages/ts-nameof-proxy run test",
-    "test:types": "pnpm -C packages/ts-nameof-proxy run test:types"
+    "test:types": "pnpm -C packages/ts-nameof-proxy run test:types",
+    "check:jsr": "pnpm -C packages/ts-nameof-proxy run check:jsr",
+    "publish:jsr": "pnpm -C packages/ts-nameof-proxy run publish:jsr"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10"

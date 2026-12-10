@@ -17,7 +17,9 @@
     "lint": "biome check --formatter-enabled=false src test",
     "lint:fix": "biome check --write --formatter-enabled=false src test",
     "test": "vitest run",
-    "test:types": "vitest run --typecheck.only --typecheck.tsconfig tsconfig.typecheck.json"
+    "test:types": "vitest run --typecheck.only --typecheck.tsconfig tsconfig.typecheck.json",
+    "check:jsr": "pnpm dlx jsr publish --dry-run",
+    "publish:jsr": "pnpm dlx jsr publish"
   },
   "sideEffects": false,
   "main": "./dist/index.mjs",
