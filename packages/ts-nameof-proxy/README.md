@@ -34,6 +34,17 @@ pathStringsOf(student, (s) => (s.name, s.name.firstName[0])); // ["['name']", "[
 pathStringsOf<Student>((s) => (s.name, s.name.firstName[0])); // ["['name']", "['name']['firstName']['0']"]
 ```
 
+### Strict entry (`ts-nameof-proxy/strict`)
+
+For arbitrary JavaScript string keys that may contain `'`, `\`, `\r`, or `\n`, import from `ts-nameof-proxy/strict`. It exports the same API, with `pathStringOf` and `pathStringsOf` escaping those characters for collision-free round-trips:
+
+```ts
+import { pathStringOf, pathStringsOf } from "ts-nameof-proxy/strict";
+
+pathStringOf(record, (r) => r["a'b"]["c\\"]["e\nf"]); // "['a\\'b']['c\\\\']['e\\nf']"
+pathStringsOf(record, (r) => (r["a']['b"], r.a.b)); // ["['a\\'][\\'b']", "['a']['b']"]
+```
+
 ## Limitations
 
 The example below is NOT feasible:
@@ -42,6 +53,8 @@ The example below is NOT feasible:
 nameOf(student); // ❌ Will throw error
 nameOf(student, (student) => student); // ❌ Will throw error
 ```
+
+The default entry's `pathStringOf` and `pathStringsOf` concatenate `['...']` directly without escaping `\`, `'`, `\r`, or `\n`. Use `ts-nameof-proxy/strict` if property keys can contain those characters.
 
 ## Example
 

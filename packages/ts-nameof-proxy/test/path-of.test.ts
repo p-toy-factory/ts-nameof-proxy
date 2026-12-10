@@ -26,4 +26,18 @@ describe("pathOf", () => {
     );
     expect(separatedPathIncludesCall).toStrictEqual(["call"]);
   });
+
+  test("returns [] for empty and identity selectors and selects first chain", () => {
+    type Dict = { [key: PropertyKey]: Dict };
+    expect(pathOf(student, () => {})).toStrictEqual([]);
+    expect(pathOf<typeof student>(() => {})).toStrictEqual([]);
+    expect(pathOf(student, (s) => s)).toStrictEqual([]);
+    expect(pathOf<typeof student>((s) => s)).toStrictEqual([]);
+    expect(pathOf(student, (s) => (s.name[0], s.age))).toStrictEqual(["name", "0"]);
+    const protoKey = "__proto__";
+    expect(pathOf<Dict>((d) => d["-0"][protoKey][""])).toStrictEqual(["-0", "__proto__", ""]);
+    expect(() => pathOf<Dict>((d) => d.a[Symbol("s")])).toThrow(
+      "ts-nameof-proxy: The path cannot contain Symbol(s).",
+    );
+  });
 });

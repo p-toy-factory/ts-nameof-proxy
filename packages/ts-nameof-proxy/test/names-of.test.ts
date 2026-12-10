@@ -22,7 +22,21 @@ describe("namesOf", () => {
   });
 
   test("Do nothing", () => {
-    const paths = namesOf(student, () => {});
-    expect(paths).toStrictEqual([]);
+    expect(namesOf(student, () => {})).toStrictEqual([]);
+    expect(namesOf<typeof student>(() => {})).toStrictEqual([]);
+    expect(namesOf(student, (s) => s)).toStrictEqual([]);
+    expect(namesOf<typeof student>((s) => s)).toStrictEqual([]);
+  });
+
+  test("preserves duplicates and special keys and rejects symbols", () => {
+    type Dict = { [key: PropertyKey]: Dict };
+    const protoKey = "__proto__";
+    expect(namesOf<Dict>((d) => (d[""][protoKey], d[""][protoKey]))).toStrictEqual([
+      "__proto__",
+      "__proto__",
+    ]);
+    expect(() => namesOf<Dict>((d) => d[Symbol.for("sym")])).toThrow(
+      "ts-nameof-proxy: The path cannot contain Symbol(sym).",
+    );
   });
 });

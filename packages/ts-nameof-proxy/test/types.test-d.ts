@@ -1,6 +1,8 @@
 import { describe, expectTypeOf, test } from "vitest";
 import type { NameSelector } from "../src";
 import * as defaultEntry from "../src";
+import type { NameSelector as StrictNameSelector } from "../src/strict";
+import * as strictEntry from "../src/strict";
 
 interface NestedModel {
   name: string;
@@ -40,6 +42,15 @@ function createCallableFixture(): CallableWithProp {
   return callable;
 }
 
+describe("ts-nameof-proxy entry & type export parity", () => {
+  test("strict entry matches default entry module and selector types", () => {
+    expectTypeOf<typeof strictEntry>().toEqualTypeOf<typeof defaultEntry>();
+    expectTypeOf<StrictNameSelector<NestedModel>>().toEqualTypeOf<NameSelector<NestedModel>>();
+    expectTypeOf(strictEntry.pathStringOf).toEqualTypeOf(defaultEntry.pathStringOf);
+    expectTypeOf(strictEntry.pathStringsOf).toEqualTypeOf(defaultEntry.pathStringsOf);
+  });
+});
+
 describe("ts-nameof-proxy return types across all exports", () => {
   test("infers exact return types for 1-arg and 2-arg overloads", () => {
     const model = createSampleModel();
@@ -67,6 +78,16 @@ describe("ts-nameof-proxy return types across all exports", () => {
     expectTypeOf(defaultEntry.pathStringsOf(model, (s) => s.nested.count)).toEqualTypeOf<
       string[]
     >();
+
+    expectTypeOf(
+      strictEntry.pathStringOf<NestedModel>((s) => s.nested.count),
+    ).toEqualTypeOf<string>();
+    expectTypeOf(strictEntry.pathStringOf(model, (s) => s.nested.count)).toEqualTypeOf<string>();
+
+    expectTypeOf(strictEntry.pathStringsOf<NestedModel>((s) => s.nested.count)).toEqualTypeOf<
+      string[]
+    >();
+    expectTypeOf(strictEntry.pathStringsOf(model, (s) => s.nested.count)).toEqualTypeOf<string[]>();
   });
 });
 
@@ -78,6 +99,11 @@ describe("ts-nameof-proxy two-argument overload inference", () => {
       expectTypeOf(s).toEqualTypeOf<NestedModel>();
       expectTypeOf(s.tags[0]).toEqualTypeOf<string>();
       expectTypeOf(s.nested.optional?.label).toEqualTypeOf<string | undefined>();
+    });
+
+    strictEntry.pathStringOf(model, (s) => {
+      expectTypeOf(s).toEqualTypeOf<NestedModel>();
+      return s.nested.optional?.label;
     });
   });
 
@@ -94,6 +120,11 @@ describe("ts-nameof-proxy two-argument overload inference", () => {
       expectTypeOf(fn).toEqualTypeOf<CallableWithProp>();
       return fn.tag;
     });
+
+    strictEntry.pathStringsOf(callable, (fn) => {
+      expectTypeOf(fn).toEqualTypeOf<CallableWithProp>();
+      return fn.tag;
+    });
   });
 
   test("infers primitive targets", () => {
@@ -106,16 +137,27 @@ describe("ts-nameof-proxy two-argument overload inference", () => {
       expectTypeOf(n).toEqualTypeOf<number>();
       return n.toFixed;
     });
+
+    strictEntry.pathStringOf(true, (b) => {
+      expectTypeOf(b).toEqualTypeOf<boolean>();
+      return b.valueOf;
+    });
   });
 
   test("rejects invalid property access, non-function selectors, and generic mismatches", () => {
     const model = createSampleModel();
 
-    // @ts-expect-error non-existent property on inferred target
+    // @ts-expect-error non-existent property on inferred target (default entry)
     defaultEntry.nameOf(model, (s) => s.missing);
+
+    // @ts-expect-error non-existent property on inferred target (strict entry)
+    strictEntry.pathStringOf(model, (s) => s.missing);
 
     // @ts-expect-error non-function passed as second argument selector
     defaultEntry.pathsOf(model, "not-a-selector");
+
+    // @ts-expect-error non-function passed as second argument selector (strict entry)
+    strictEntry.pathStringsOf(model, 123);
 
     // @ts-expect-error explicit generic type conflicts with provided target object
     defaultEntry.nameOf<CallableWithProp>(model, (s) => s.tag);
@@ -130,13 +172,19 @@ describe("ts-nameof-proxy one-argument overload", () => {
     });
 
     defaultEntry.pathsOf<NestedModel>((s) => (s.age, s.nested.count));
+
+    strictEntry.pathStringOf<NestedModel>((s) => s.nested.count);
+    strictEntry.pathStringsOf<NestedModel>((s) => (s.age, s.nested.count));
   });
 
   test("rejects missing properties, zero arguments, non-function single args, and extra args", () => {
     const model = createSampleModel();
 
-    // @ts-expect-error non-existent property on explicit <T>
+    // @ts-expect-error non-existent property on explicit <T> (default entry)
     defaultEntry.nameOf<NestedModel>((s) => s.missing);
+
+    // @ts-expect-error non-existent property on explicit <T> (strict entry)
+    strictEntry.pathStringOf<NestedModel>((s) => s.missing);
 
     // @ts-expect-error missing arguments
     defaultEntry.nameOf();
@@ -146,6 +194,9 @@ describe("ts-nameof-proxy one-argument overload", () => {
 
     // @ts-expect-error single argument must be a selector function, not primitive
     defaultEntry.pathsOf(123);
+
+    // @ts-expect-error single argument must be a selector function on strict entry
+    strictEntry.pathStringOf(model);
 
     // @ts-expect-error extra third argument is not allowed
     defaultEntry.nameOf(model, (s) => s.name, "extra");

@@ -22,7 +22,19 @@ describe("pathStringsOf", () => {
   });
 
   test("Do nothing", () => {
-    const paths = pathStringsOf(student, () => {});
-    expect(paths).toStrictEqual([]);
+    expect(pathStringsOf(student, () => {})).toStrictEqual([]);
+    expect(pathStringsOf<typeof student>(() => {})).toStrictEqual([]);
+    expect(pathStringsOf(student, (s) => s)).toStrictEqual([]);
+    expect(pathStringsOf<typeof student>((s) => s)).toStrictEqual([]);
+  });
+
+  test("formats chains verbatim and rejects symbols", () => {
+    type Dict = Record<PropertyKey, Record<PropertyKey, string>>;
+    expect(
+      pathStringsOf<Dict>((r) => (r["a'b"]["c\\"], r["e\nf\r"][""], r["e\nf\r"][""])),
+    ).toStrictEqual(["['a'b']['c\\']", "['e\nf\r']['']", "['e\nf\r']['']"]);
+    expect(() => pathStringsOf<Dict>((r) => r.a[Symbol("x")])).toThrow(
+      "ts-nameof-proxy: The path cannot contain Symbol(x).",
+    );
   });
 });

@@ -16,6 +16,10 @@ export function pathStringsOf<T>(
   return pathsOf<T>(objOrSelector as T, selectorOrNil as NameSelector<T>).map(mapper);
 }
 
-function mapper(separatedPath: string[]) {
-  return `['${separatedPath.join("']['")}']`;
+function mapper(separatedPath: string[]): string {
+  let result = "";
+  for (const segment of separatedPath) {
+    result += `['${segment}']`;
+  }
+  return result;
 }
