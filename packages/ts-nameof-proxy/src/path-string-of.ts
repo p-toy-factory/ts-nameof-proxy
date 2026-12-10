@@ -13,8 +13,7 @@ export function pathStringOf<T>(
   objOrSelector: T | NameSelector<T>,
   selectorOrNil?: NameSelector<T>,
 ): string {
-  // @ts-expect-error
-  const separatedPath = pathStringsOf(objOrSelector, selectorOrNil);
+  const separatedPath = pathStringsOf<T>(objOrSelector as T, selectorOrNil as NameSelector<T>);
   if (separatedPath.length === 0) {
     throw new Error("ts-nameof-proxy: No properties were read.");
   }

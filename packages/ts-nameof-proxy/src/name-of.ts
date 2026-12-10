@@ -14,8 +14,7 @@ export function nameOf<T>(
   objOrSelector: T | NameSelector<T>,
   selectorOrNil?: NameSelector<T>,
 ): string {
-  // @ts-expect-error
-  const names = namesOf(objOrSelector, selectorOrNil);
+  const names = namesOf<T>(objOrSelector as T, selectorOrNil as NameSelector<T>);
   if (names.length === 0) {
     throw new Error("ts-nameof-proxy: No properties were read.");
   }

@@ -8,11 +8,11 @@ import type { NameSelector } from "./types";
  * pathOf<Student>((s) => s.name.length);  // ["name", "length"]
  */
 export function pathOf<T>(selector: NameSelector<T>): string[];
-export function pathOf<T>(obj: T, selector?: NameSelector<T>): string[];
+export function pathOf<T>(obj: T, selector: NameSelector<T>): string[];
 
 export function pathOf<T>(
   objOrSelector: T | NameSelector<T>,
   selectorOrNil?: NameSelector<T>,
 ): string[] {
-  return pathsOf<T>(objOrSelector as T, selectorOrNil)[0] ?? [];
+  return pathsOf<T>(objOrSelector as T, selectorOrNil as NameSelector<T>)[0] ?? [];
 }

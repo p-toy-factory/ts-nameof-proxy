@@ -7,7 +7,7 @@ import { last } from "./utils";
  * pathsOf<Student>((s) => (s.age, s.name.length));  // [["age"], ["name", "length"]]
  */
 export function pathsOf<T>(selector: NameSelector<T>): string[][];
-export function pathsOf<T>(obj: T, selector?: NameSelector<T>): string[][];
+export function pathsOf<T>(obj: T, selector: NameSelector<T>): string[][];
 
 export function pathsOf<T>(
   objOrSelector: T | NameSelector<T>,
