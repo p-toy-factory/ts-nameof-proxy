@@ -13,7 +13,7 @@ export function pathStringsOf<T>(
 	objOrSelector: T | NameSelector<T>,
 	selectorOrNil?: NameSelector<T>
 ): string[] {
-	return pathsOf(objOrSelector, selectorOrNil).map(mapper);
+	return pathsOf<T>(objOrSelector as T, selectorOrNil).map(mapper);
 }
 
 function mapper(separatedPath: string[]) {

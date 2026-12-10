@@ -1,3 +1,3 @@
 {
-	"recommendations": ["esbenp.prettier-vscode", "Orta.vscode-jest"]
+  "recommendations": ["biomejs.biome", "vitest.explorer"]
 }

@@ -14,5 +14,5 @@ export function namesOf<T>(
 	objOrSelector: T | NameSelector<T>,
 	selectorOrNil?: NameSelector<T>
 ): string[] {
-	return pathsOf(objOrSelector, selectorOrNil).map(last);
+	return pathsOf<T>(objOrSelector as T, selectorOrNil).map(last);
 }

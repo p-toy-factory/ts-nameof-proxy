@@ -1,24 +1,22 @@
 {
-	"private": true,
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/p-toy-factory/ts-nameof-proxy"
-	},
-	"packageManager": "pnpm@8.7.5",
-	"scripts": {
-		"prepare": "husky install",
-		"check": "beachball check",
-		"release": "beachball publish -y -m \"chore(release): applying package updates\"",
-		"change": "beachball change",
-		"build": "pnpm -C packages/ts-nameof-proxy run build",
-		"lint": "pnpm -C packages/ts-nameof-proxy run lint",
-		"test": "pnpm -C packages/ts-nameof-proxy run test"
-	},
-	"devDependencies": {
-		"@commitlint/cli": "^17.0.3",
-		"@commitlint/config-conventional": "^17.0.3",
-		"beachball": "^2.37.0",
-		"husky": "^8.0.1",
-		"prettier": "^2.7.1"
-	}
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/p-toy-factory/ts-nameof-proxy"
+  },
+  "packageManager": "pnpm@11.14.0",
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "build": "pnpm -C packages/ts-nameof-proxy run build",
+    "fmt": "pnpm -C packages/ts-nameof-proxy run fmt",
+    "fmt:fix": "pnpm -C packages/ts-nameof-proxy run fmt:fix",
+    "lint": "pnpm -C packages/ts-nameof-proxy run lint",
+    "lint:fix": "pnpm -C packages/ts-nameof-proxy run lint:fix",
+    "test": "pnpm -C packages/ts-nameof-proxy run test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10"
+  }
 }

@@ -1,16 +1,16 @@
 {
-	"include": ["./src"],
-	"compilerOptions": {
-		"rootDir": "./src",
-		"outDir": "./dist",
-		"noImplicitAny": true,
-		"module": "ESNext",
-		"target": "ESNext",
-		"allowJs": true,
-		"moduleResolution": "node",
-		"strictNullChecks": true,
-		"resolveJsonModule": true,
-		"noEmitOnError": true,
-		"removeComments": true
-	}
+  "include": ["./src"],
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist",
+    "noImplicitAny": true,
+    "module": "ESNext",
+    "target": "ESNext",
+    "allowJs": true,
+    "moduleResolution": "bundler",
+    "strictNullChecks": true,
+    "resolveJsonModule": true,
+    "noEmitOnError": true,
+    "removeComments": true
+  }
 }
