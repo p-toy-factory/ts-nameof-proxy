@@ -1,0 +1,46 @@
+{
+  "name": "unplugin-ts-nameof-proxy",
+  "version": "0.1.0",
+  "description": "",
+  "author": "pinkchampagne",
+  "license": "MIT",
+  "homepage": "https://github.com/p-toy-factory/ts-nameof-proxy",
+  "keywords": [],
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/**/*.*"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "fmt": "biome format src",
+    "fmt:fix": "biome format --write src",
+    "lint": "biome check --formatter-enabled=false src",
+    "lint:fix": "biome check --write --formatter-enabled=false src",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "^3.4.7",
+    "rambda": "^9.2.1",
+    "ts-pattern": "^5.2.0",
+    "unplugin": "^1.11.0",
+    "yuku-analyzer": "^0.6.5",
+    "yuku-ast": "^0.1.7",
+    "yuku-codegen": "^0.6.5",
+    "yuku-parser": "^0.6.5"
+  },
+  "devDependencies": {
+    "@rspack/core": "^2.1.3",
+    "tsdown": "^0.22.9",
+    "tslib": "^2.6.3",
+    "typescript": "^5.5.3",
+    "vitest": "^1.6.0"
+  }
+}

@@ -14,7 +14,7 @@
     "fmt:fix": "pnpm -C packages/ts-nameof-proxy run fmt:fix",
     "lint": "pnpm -C packages/ts-nameof-proxy run lint",
     "lint:fix": "pnpm -C packages/ts-nameof-proxy run lint:fix",
-    "test": "pnpm -C packages/ts-nameof-proxy run test",
+    "test": "pnpm -C packages/ts-nameof-proxy run test && pnpm -C packages/unplugin-ts-nameof-proxy run test",
     "test:types": "pnpm -C packages/ts-nameof-proxy run test:types"
   },
   "devDependencies": {
