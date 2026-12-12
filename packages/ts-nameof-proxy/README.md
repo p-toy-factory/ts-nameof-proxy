@@ -10,6 +10,16 @@ Type safely generate property name or path of variable, referenced properties ca
 npm install ts-nameof-proxy
 ```
 
+## Compile-time optimization
+
+To fold static `ts-nameof-proxy` calls into literals at build time, install [`unplugin-ts-nameof-proxy`](../unplugin-ts-nameof-proxy/README.md):
+
+```sh
+npm install -D unplugin-ts-nameof-proxy
+```
+
+Dynamic selectors stay on the runtime proxy automatically.
+
 ## Usage
 
 ```ts
