@@ -19,6 +19,6 @@
     "test:types": "pnpm -C packages/ts-nameof-proxy run test:types"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10"
+    "@biomejs/biome": "^2.6.11"
   }
 }

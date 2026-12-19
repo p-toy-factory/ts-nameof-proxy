@@ -2,3 +2,6 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - rolldown-plugin-dts@0.31.3
+  - tsdown@0.23.11
