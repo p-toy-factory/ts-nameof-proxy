@@ -1,3 +1,14 @@
+## 1.1.0
+
+**features:**
+
+- add `ts-nameof-proxy/strict` entry with escaped `pathStringOf` and `pathStringsOf` for keys containing `'`, `\`, `\r`, or `\n`.
+- add `unplugin-ts-nameof-proxy` (`0.1.0`) compile-time bundler plugin for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, Farm, Bun, and Unloader.
+
+**fixes:**
+
+- require the `selector` argument in two-argument overloads.
+
 ## 1.0.1
 
 **breaking changes:**

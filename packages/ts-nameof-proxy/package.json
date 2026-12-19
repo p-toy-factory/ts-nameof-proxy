@@ -1,6 +1,6 @@
 {
   "name": "ts-nameof-proxy",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "`nameof` in TypeScript, no compiler required. Implemented using proxy with some limitations.",
   "keywords": [
     "nameof",
@@ -8,6 +8,11 @@
   ],
   "author": "pinkchampagne",
   "homepage": "https://github.com/p-toy-factory/ts-nameof-proxy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/p-toy-factory/ts-nameof-proxy",
+    "directory": "packages/ts-nameof-proxy"
+  },
   "license": "MIT",
   "type": "module",
   "scripts": {

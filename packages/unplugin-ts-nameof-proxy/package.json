@@ -18,17 +18,50 @@
   "sideEffects": false,
   "type": "module",
   "exports": {
-    ".": "./dist/index.mjs",
-    "./bun": "./dist/bun.mjs",
-    "./esbuild": "./dist/esbuild.mjs",
-    "./farm": "./dist/farm.mjs",
-    "./rolldown": "./dist/rolldown.mjs",
-    "./rollup": "./dist/rollup.mjs",
-    "./rsbuild": "./dist/rsbuild.mjs",
-    "./rspack": "./dist/rspack.mjs",
-    "./unloader": "./dist/unloader.mjs",
-    "./vite": "./dist/vite.mjs",
-    "./webpack": "./dist/webpack.mjs",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs"
+    },
+    "./bun": {
+      "types": "./dist/bun.d.ts",
+      "import": "./dist/bun.mjs"
+    },
+    "./esbuild": {
+      "types": "./dist/esbuild.d.ts",
+      "import": "./dist/esbuild.mjs"
+    },
+    "./farm": {
+      "types": "./dist/farm.d.ts",
+      "import": "./dist/farm.mjs"
+    },
+    "./rolldown": {
+      "types": "./dist/rolldown.d.ts",
+      "import": "./dist/rolldown.mjs"
+    },
+    "./rollup": {
+      "types": "./dist/rollup.d.ts",
+      "import": "./dist/rollup.mjs"
+    },
+    "./rsbuild": {
+      "types": "./dist/rsbuild.d.ts",
+      "import": "./dist/rsbuild.mjs"
+    },
+    "./rspack": {
+      "types": "./dist/rspack.d.ts",
+      "import": "./dist/rspack.mjs"
+    },
+    "./unloader": {
+      "types": "./dist/unloader.d.ts",
+      "import": "./dist/unloader.mjs"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.mjs"
+    },
+    "./webpack": {
+      "types": "./dist/webpack.d.ts",
+      "import": "./dist/webpack.mjs"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.mjs",
@@ -59,9 +92,9 @@
     "esbuild": "^0.28.2",
     "rolldown": "^1.3.4",
     "ts-nameof-proxy": "workspace:*",
-    "tsdown": "^0.22.9",
-    "typescript": "^6.0.3",
+    "tsdown": "^0.23.9",
+    "typescript": "^7.0.2",
     "vite": "^8.4.0",
-    "vitest": "^4.1.10"
+    "vitest": "^5.1.2"
   }
 }
