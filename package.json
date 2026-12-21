@@ -6,7 +6,7 @@
   },
   "packageManager": "pnpm@11.14.0",
   "engines": {
-    "node": ">=24.11.0 <25"
+    "node": ">=26.13.0 <27"
   },
   "scripts": {
     "build": "pnpm -C packages/ts-nameof-proxy run build && pnpm -C packages/unplugin-ts-nameof-proxy run build",

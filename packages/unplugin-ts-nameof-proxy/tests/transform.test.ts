@@ -5,7 +5,13 @@ import { type TransformOutput, transform } from "../src/core";
 
 function isTransformOutput(value: unknown): value is TransformOutput {
   return (
-    typeof value === "object" && value !== null && "code" in value && typeof value.code === "string"
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    typeof value.code === "string" &&
+    "map" in value &&
+    typeof value.map === "object" &&
+    value.map !== null
   );
 }
 
@@ -81,15 +87,6 @@ test("transforms all six APIs in single-arg and two-arg forms", () => {
   expect(result?.code).toContain('d = [["user","last"]]');
   expect(result?.code).toContain(`e = "['user']['first']"`);
   expect(result?.code).toContain(`f = ["['user']['first']","['user']['last']"]`);
-});
-
-test("transforms parenthesized sequence selectors", () => {
-  const result = transform(`
-    import { namesOf } from "ts-nameof-proxy";
-    namesOf((value) => ((value.profile.first, value.profile.last)));
-  `);
-
-  expect(result?.code).toContain('["first","last"]');
 });
 
 test("skips inner foldable calls inside an already-folded call without overlap", () => {
@@ -565,20 +562,21 @@ test("keeps non-removable, minified, using, and var require declarations valid",
   );
 });
 
-test("inserts semicolon ASI guards when pruning statements before continuation tokens", () => {
-  const bracketGuard = transform(
-    [
+test.each([
+  {
+    name: "bracket continuation after require",
+    id: "asi-bracket.js",
+    source: [
       `const x = foo`,
       `const np = require("ts-nameof-proxy");`,
       `[np.nameOf((u) => u.a)].map(String)`,
     ].join("\n"),
-    "asi-bracket.js",
-  );
-
-  expect(bracketGuard?.code).toBe([`const x = foo`, `;`, `["a"].map(String)`].join("\n"));
-
-  const parenAndRegexGuard = transform(
-    [
+    expected: [`const x = foo`, `;`, `["a"].map(String)`].join("\n"),
+  },
+  {
+    name: "consecutive import and import = before regex and paren",
+    id: "asi-consecutive.ts",
+    source: [
       `const x = foo`,
       `import { nameOf } from "ts-nameof-proxy";`,
       `import strictNs = require("ts-nameof-proxy/strict");`,
@@ -587,11 +585,7 @@ test("inserts semicolon ASI guards when pruning statements before continuation t
       `import { namesOf } from "ts-nameof-proxy";`,
       `(console.log)(namesOf((u) => u.b))`,
     ].join("\n"),
-    "asi-consecutive.ts",
-  );
-
-  expect(parenAndRegexGuard?.code).toBe(
-    [
+    expected: [
       `const x = foo`,
       `;`,
       `/a/.test("a" + "['a']")`,
@@ -599,29 +593,114 @@ test("inserts semicolon ASI guards when pruning statements before continuation t
       `;`,
       `(console.log)(["b"])`,
     ].join("\n"),
-  );
-
-  const jsxGuard = transform(
-    [
+  },
+  {
+    name: "JSX continuation",
+    id: "asi-jsx.tsx",
+    source: [
       `const x = a`,
       `import { nameOf } from "ts-nameof-proxy";`,
       `<div>{nameOf((u: { a: string }) => u.a)}</div>`,
     ].join("\n"),
-    "asi-jsx.tsx",
-  );
-
-  expect(jsxGuard?.code).toBe([`const x = a`, `;`, `<div>{"a"}</div>`].join("\n"));
-
-  const typeAssertionGuard = transform(
-    [
+    expected: [`const x = a`, `;`, `<div>{"a"}</div>`].join("\n"),
+  },
+  {
+    name: "TS type assertion continuation",
+    id: "asi-type-assertion.ts",
+    source: [
       `const x = a`,
       `import { nameOf } from "ts-nameof-proxy";`,
       `<string>nameOf((u: { a: string }) => u.a)`,
     ].join("\n"),
-    "asi-type-assertion.ts",
-  );
-
-  expect(typeAssertionGuard?.code).toBe([`const x = a`, `;`, `<string>"a"`].join("\n"));
+    expected: [`const x = a`, `;`, `<string>"a"`].join("\n"),
+  },
+  {
+    name: "template literal continuation",
+    id: "asi-template.ts",
+    source: [
+      `const x = a`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `\`\${nameOf((u) => u.id)}\``,
+    ].join("\n"),
+    expected: [`const x = a`, `;`, `\`\${"id"}\``].join("\n"),
+  },
+  {
+    name: "unary plus continuation",
+    id: "asi-unary-plus.ts",
+    source: [
+      `const x = a`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `+nameOf((u) => u.id)`,
+    ].join("\n"),
+    expected: [`const x = a`, `;`, `+"id"`].join("\n"),
+  },
+  {
+    name: "unary minus continuation",
+    id: "asi-unary-minus.ts",
+    source: [
+      `const x = a`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `-nameOf((u) => u.id)`,
+    ].join("\n"),
+    expected: [`const x = a`, `;`, `-"id"`].join("\n"),
+  },
+  {
+    name: "prefix increment is not guarded",
+    id: "asi-pre-inc.ts",
+    source: [
+      `let n = 0`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `++n`,
+      `const a = nameOf((u) => u.id);`,
+    ].join("\n"),
+    expected: [`let n = 0`, `++n`, `const a = "id";`].join("\n"),
+  },
+  {
+    name: "prefix decrement is not guarded",
+    id: "asi-pre-dec.ts",
+    source: [
+      `let n = 0`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `--n`,
+      `const a = nameOf((u) => u.id);`,
+    ].join("\n"),
+    expected: [`let n = 0`, `--n`, `const a = "id";`].join("\n"),
+  },
+  {
+    name: "block brace previous token is ASI-safe",
+    id: "asi-safe-brace.ts",
+    source: [
+      `{`,
+      `  const np = require("ts-nameof-proxy");`,
+      `  [np.nameOf((u) => u.id)].map(String);`,
+      `}`,
+    ].join("\n"),
+    expected: [`{`, `  ["id"].map(String);`, `}`].join("\n"),
+  },
+  {
+    name: "switch case colon previous token is ASI-safe",
+    id: "asi-safe-colon.ts",
+    source: [
+      `switch (x) {`,
+      `  case 1:`,
+      `    const np = require("ts-nameof-proxy");`,
+      `    [np.nameOf((u) => u.id)].map(String);`,
+      `}`,
+    ].join("\n"),
+    expected: [`switch (x) {`, `  case 1:`, `    ["id"].map(String);`, `}`].join("\n"),
+  },
+  {
+    name: "hashbang before pruned import does not emit spurious semicolon",
+    id: "asi-hashbang.ts",
+    source: [
+      `#!/usr/bin/env node`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `[nameOf((u) => u.id)].map(String);`,
+    ].join("\n"),
+    expected: [`#!/usr/bin/env node`, `["id"].map(String);`].join("\n"),
+  },
+])("handles ASI boundary: $name", ({ id, source, expected }) => {
+  expect(transform(source, id)?.code).toBe(expected);
 });
 
 test("enforces call-target and selector guard boundaries", () => {
@@ -714,7 +793,7 @@ test("handles nested require declarations inside folded calls", () => {
 });
 
 test("returns null when imports or require bindings are never folded", () => {
-  const unusedOnly = transform(
+  const unusedImports = transform(
     [
       `import { nameOf } from "ts-nameof-proxy";`,
       `import { pathStringOf } from "ts-nameof-proxy/strict";`,
@@ -722,8 +801,13 @@ test("returns null when imports or require bindings are never folded", () => {
     ].join("\n"),
     "unused-only.ts",
   );
+  expect(unusedImports).toBeNull();
 
-  expect(unusedOnly).toBeNull();
+  const unusedRequire = transform(
+    [`const { nameOf } = require("ts-nameof-proxy");`, `export const ok = nameOf;`].join("\n"),
+    "unused-require.cjs",
+  );
+  expect(unusedRequire).toBeNull();
 });
 
 test("matches runtime ts-nameof-proxy behavior for CommonJS require and rest destructuring", async () => {
@@ -780,14 +864,17 @@ test("matches runtime ts-nameof-proxy behavior for CommonJS require and rest des
 test("folds erased TypeScript wrappers in selectors and callees while preserving optional chains", () => {
   const result = transform(
     [
-      `import { nameOf, pathOf } from "ts-nameof-proxy";`,
-      `declare const obj: { user?: { name: string } };`,
+      `import { nameOf, namesOf, pathOf } from "ts-nameof-proxy";`,
+      `declare const obj: { user?: { name: string; first: string; last: string } };`,
       `const a = nameOf<typeof obj>((x) => x.user!.name);`,
       `const b = pathOf<typeof obj>((x) => (x.user as { name: string }).name);`,
       `const c = (nameOf as typeof nameOf)((x) => x.user!.name);`,
       `const d = nameOf(((x: { user: { name: string } }) => x.user.name));`,
       `const e = nameOf<typeof obj>(((x) => x.user!.name) satisfies (x: typeof obj) => string);`,
-      `const f = nameOf<typeof obj>((x) => x.user?.name);`,
+      `const f = namesOf((value) => ((value.profile.first, value.profile.last)));`,
+      `const g = nameOf<typeof obj>(<(x: typeof obj) => unknown>((x) => x.user!.name));`,
+      `const h = (nameOf<typeof obj>)((x) => x.user!.name);`,
+      `const i = nameOf<typeof obj>((x) => x.user?.name);`,
     ].join("\n"),
     "ts-wrappers.ts",
   );
@@ -796,13 +883,16 @@ test("folds erased TypeScript wrappers in selectors and callees while preserving
   expect(result!.code).toBe(
     [
       `import { nameOf } from "ts-nameof-proxy";`,
-      `declare const obj: { user?: { name: string } };`,
+      `declare const obj: { user?: { name: string; first: string; last: string } };`,
       `const a = "name";`,
       `const b = ["user","name"];`,
       `const c = "name";`,
       `const d = "name";`,
       `const e = "name";`,
-      `const f = nameOf<typeof obj>((x) => x.user?.name);`,
+      `const f = ["first","last"];`,
+      `const g = "name";`,
+      `const h = "name";`,
+      `const i = nameOf<typeof obj>((x) => x.user?.name);`,
     ].join("\n"),
   );
 
@@ -836,4 +926,262 @@ test("folds and prunes CommonJS modules with top-level return", () => {
     "top-level-return.cts",
   );
   expect(ctsResult?.code).toBe(`return ["user","id"];`);
+});
+
+test("handles comments around import commas and closing braces", () => {
+  const defaultAndNamed = transform(
+    [
+      `import def, { nameOf /* c */ , /* d */ } from "ts-nameof-proxy";`,
+      `const a = nameOf((x) => x.id);`,
+      `void def;`,
+    ].join("\n"),
+    "comment-close-brace.ts",
+  );
+  expect(defaultAndNamed?.code).toBe(
+    [`import def from "ts-nameof-proxy";`, `const a = "id";`, `void def;`].join("\n"),
+  );
+
+  const partialWithComment = transform(
+    [
+      `import { nameOf /* c */ , pathOf } from "ts-nameof-proxy";`,
+      `const a = nameOf((x) => x.id);`,
+      `void pathOf;`,
+    ].join("\n"),
+    "comment-comma.ts",
+  );
+  expect(partialWithComment?.code).toBe(
+    [`import { pathOf } from "ts-nameof-proxy";`, `const a = "id";`, `void pathOf;`].join("\n"),
+  );
+});
+
+test("retains imports referenced by export { type ... } and export =", () => {
+  const exportType = transform(
+    [
+      `import { nameOf, pathOf } from "ts-nameof-proxy";`,
+      `export { type pathOf };`,
+      `const a = nameOf((x) => x.id);`,
+    ].join("\n"),
+    "export-type-spec.ts",
+  );
+  expect(exportType?.code).toBe(
+    [
+      `import { pathOf } from "ts-nameof-proxy";`,
+      `export { type pathOf };`,
+      `const a = "id";`,
+    ].join("\n"),
+  );
+
+  const exportAssign = transform(
+    [
+      `import np = require("ts-nameof-proxy");`,
+      `const a = np.nameOf((x) => x.id);`,
+      `export = np;`,
+    ].join("\n"),
+    "export-assign.cts",
+  );
+  expect(exportAssign?.code).toBe(
+    [`import np = require("ts-nameof-proxy");`, `const a = "id";`, `export = np;`].join("\n"),
+  );
+});
+
+test("folds string-literal named ESM imports", () => {
+  const result = transform(
+    [`import { "nameOf" as fn } from "ts-nameof-proxy";`, `const a = fn((x) => x.user.name);`].join(
+      "\n",
+    ),
+    "string-import.ts",
+  );
+  expect(result?.code).toBe(`const a = "name";`);
+});
+
+test.each([
+  {
+    id: "/src/Example.TS",
+    source: `import { nameOf } from "ts-nameof-proxy";\nconst a: string = nameOf<{ id: string }>((u) => u.id);`,
+    expected: `const a: string = "id";`,
+  },
+  {
+    id: "/src/Example.TSX",
+    source: `import { nameOf } from "ts-nameof-proxy";\nconst v = <div>{nameOf<{ id: string }>((u) => u.id)}</div>;`,
+    expected: `const v = <div>{"id"}</div>;`,
+  },
+  {
+    id: "/src/Example.JSX",
+    source: `import { nameOf } from "ts-nameof-proxy";\nconst v = <div>{nameOf((u) => u.id)}</div>;`,
+    expected: `const v = <div>{"id"}</div>;`,
+  },
+  {
+    id: "/src/Example.CTS",
+    source: `const { pathOf } = require("ts-nameof-proxy");\nreturn pathOf((u: { id: string }) => u.id);`,
+    expected: `return ["id"];`,
+  },
+])("supports uppercase file extensions for $id", async ({ id, source, expected }) => {
+  expect(transform(source, id)?.code).toBe(expected);
+  const pluginOutput = await runRollupTransform(source, id);
+  expect(pluginOutput?.code).toBe(expected);
+  expect(pluginOutput?.map.sources).toStrictEqual([id]);
+});
+
+test("preserves token boundaries around Unicode-escaped identifiers", () => {
+  const bracedLeft = transform(
+    [
+      `import a\\u{61},{nameOf}from"ts-nameof-proxy";`,
+      `const x = nameOf((u) => u.id);`,
+      `void a\\u{61};`,
+    ].join("\n"),
+    "unicode-left.ts",
+  );
+  expect(bracedLeft?.code).toBe(
+    [`import a\\u{61} from"ts-nameof-proxy";`, `const x = "id";`, `void a\\u{61};`].join("\n"),
+  );
+
+  const escapedRight = transform(
+    [
+      `const{nameOf}=require("ts-nameof-proxy"),\\u0061=1;`,
+      `const x = nameOf((u) => u.id);`,
+      `void \\u0061;`,
+    ].join("\n"),
+    "unicode-right.cjs",
+  );
+  expect(escapedRight?.code).toBe(
+    [`const \\u0061=1;`, `const x = "id";`, `void \\u0061;`].join("\n"),
+  );
+});
+
+test("leaves ambient declare module imports untouched regardless of require substring", () => {
+  const esmAmbient = [
+    `declare module "foo" {`,
+    `  import { nameOf } from "ts-nameof-proxy";`,
+    `  export const x = nameOf((u) => u.id);`,
+    `}`,
+  ].join("\n");
+  expect(transform(esmAmbient, "ambient.d.ts")).toBeNull();
+  expect(transform(`// require\n${esmAmbient}`, "ambient-comment.d.ts")).toBeNull();
+
+  const importEqualsAmbient = [
+    `declare module "foo" {`,
+    `  import np = require("ts-nameof-proxy");`,
+    `  export const x = np.nameOf((u) => u.id);`,
+    `}`,
+  ].join("\n");
+  expect(transform(importEqualsAmbient, "ambient-equals.d.ts")).toBeNull();
+});
+
+test("prunes CRLF lines and preserves inline comment after comma in single-line lists", () => {
+  const crlf = transform(
+    [
+      `import {`,
+      `  nameOf,`,
+      `  pathOf,`,
+      `} from "ts-nameof-proxy";`,
+      `import { namesOf } from "ts-nameof-proxy";`,
+      `const a = [nameOf((u) => u.a), namesOf((u) => u.b)];`,
+      `void pathOf;`,
+    ].join("\r\n"),
+    "crlf.ts",
+  );
+  expect(crlf?.code).toBe(
+    [
+      `import {`,
+      `  pathOf,`,
+      `} from "ts-nameof-proxy";`,
+      `const a = ["a", ["b"]];`,
+      `void pathOf;`,
+    ].join("\r\n"),
+  );
+
+  const inlineCommaComment = transform(
+    [
+      `import { pathOf, /* keep */ nameOf } from "ts-nameof-proxy";`,
+      `const a = nameOf((u) => u.id);`,
+      `void pathOf;`,
+    ].join("\n"),
+    "inline-comma-comment.ts",
+  );
+  expect(inlineCommaComment?.code).toBe(
+    [
+      `import { pathOf /* keep */  } from "ts-nameof-proxy";`,
+      `const a = "id";`,
+      `void pathOf;`,
+    ].join("\n"),
+  );
+});
+
+test("prunes require statements in block, switch, and static blocks and partial for-init patterns", () => {
+  const result = transform(
+    [
+      `for (let { nameOf, pathOf } = require("ts-nameof-proxy"), i = 0; i < 1; i++) {`,
+      `  void [nameOf((u) => u.a), pathOf];`,
+      `}`,
+      `{`,
+      `  const np = require("ts-nameof-proxy");`,
+      `  void np.nameOf((u) => u.b);`,
+      `}`,
+      `switch (1) {`,
+      `  case 1:`,
+      `    const s = require("ts-nameof-proxy");`,
+      `    void s.nameOf((u) => u.c);`,
+      `}`,
+      `class Holder {`,
+      `  static {`,
+      `    const np = require("ts-nameof-proxy");`,
+      `    void np.nameOf((u) => u.d);`,
+      `  }`,
+      `}`,
+    ].join("\n"),
+    "scopes.ts",
+  );
+
+  expect(result?.code).toBe(
+    [
+      `for (let { pathOf } = require("ts-nameof-proxy"), i = 0; i < 1; i++) {`,
+      `  void ["a", pathOf];`,
+      `}`,
+      `{`,
+      `  void "b";`,
+      `}`,
+      `switch (1) {`,
+      `  case 1:`,
+      `    void "c";`,
+      `}`,
+      `class Holder {`,
+      `  static {`,
+      `    void "d";`,
+      `  }`,
+      `}`,
+    ].join("\n"),
+  );
+});
+
+test("preserves calls with extra selector parameters or more than two arguments", () => {
+  const result = transform(
+    [
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `declare const obj: { id: string };`,
+      `declare const args: unknown[];`,
+      `declare function sideEffect(): unknown;`,
+      `const a = nameOf((u, y = sideEffect()) => u.id);`,
+      `const b = nameOf(obj, (u) => u.id, ...args);`,
+      `const c = nameOf(obj, (u) => u.id, sideEffect());`,
+    ].join("\n"),
+    "extra-args.ts",
+  );
+
+  expect(result).toBeNull();
+});
+
+test("handles astral UTF-16 surrogate pairs before folded calls and pruned imports", () => {
+  const result = transform(
+    [
+      `const icon = "🚀𠮷";`,
+      `import { nameOf } from "ts-nameof-proxy";`,
+      `const label = "𠮷" + nameOf((u) => u.id);`,
+      `void [icon, label];`,
+    ].join("\n"),
+    "surrogate.ts",
+  );
+
+  expect(result?.code).toBe(
+    [`const icon = "🚀𠮷";`, `const label = "𠮷" + "id";`, `void [icon, label];`].join("\n"),
+  );
 });

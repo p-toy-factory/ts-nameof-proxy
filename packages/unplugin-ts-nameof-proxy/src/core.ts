@@ -1,23 +1,40 @@
-import MagicString, { type SourceMap } from "magic-string";
 import {
   type Binding,
-  BindingFlags,
   type CallExpression,
   type Expression,
-  type Import,
+  type ImportDeclaration,
+  type ImportDefaultSpecifier,
+  langFromPath,
   type MemberExpression,
   type Node,
-  parse,
-  type SourceFile,
-  type Span,
-  type Super,
+  type ParenthesizedExpression,
+  type Program,
+  type PropertyKey,
+  parseSync,
+  type Semantic,
+  sourceTypeFromPath,
+  type TSAsExpression,
+  type TSInstantiationExpression,
+  type TSNonNullExpression,
+  type TSSatisfiesExpression,
+  type TSTypeAssertion,
   type VariableDeclaration,
   type VariableDeclarator,
-  walk,
-} from "yuku";
-import { is, unwrap } from "yuku/utils";
+} from "@swc-next/parser";
+import { type WalkHooks, walk } from "@swc-next/walker";
+import MagicString, { type SourceMap } from "magic-string";
 
-import { type ParsedRequireDeclarator, type PrunableRequireVar, planPruningEdits } from "./prune";
+import {
+  type ParsedRequireDeclarator,
+  type PrunableBindings,
+  type PrunableImport,
+  type PrunableImportEquals,
+  type PrunableImportNamed,
+  type PrunableImportNamespace,
+  type PrunableRequireVar,
+  planPruningEdits,
+  type Span,
+} from "./prune";
 
 type EntryMode = "default" | "strict";
 
@@ -32,12 +49,30 @@ const FUNCTION_NAMES: ReadonlySet<string> = new Set<FunctionName>([
   "pathStringsOf",
 ]);
 
-const REMOVABLE_DECLARATION_PARENTS = [
+const REMOVABLE_DECLARATION_PARENTS: ReadonlySet<string> = new Set([
   "Program",
   "BlockStatement",
   "SwitchCase",
+  "StaticBlock",
   "TSModuleBlock",
-] as const;
+]);
+
+const WRAPPER_NODE_TYPES: ReadonlySet<string> = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+]);
+
+type WrapperExpression =
+  | ParenthesizedExpression
+  | TSAsExpression
+  | TSSatisfiesExpression
+  | TSNonNullExpression
+  | TSTypeAssertion
+  | TSInstantiationExpression;
 
 const strictEscapePattern = /[\\'\r\n]/g;
 const strictEscapes: Record<string, string> = {
@@ -65,7 +100,7 @@ function stripQueryAndHash(id: string): string {
   return id.replace(/[?#].*$/, "");
 }
 
-function toPathString(path: string[], mode: EntryMode): string {
+function toPathString(path: readonly string[], mode: EntryMode): string {
   const segments = mode === "strict" ? path.map(escapeStrictSegment) : path;
   return `['${segments.join("']['")}']`;
 }
@@ -74,24 +109,45 @@ function isFunctionName(name: string): name is FunctionName {
   return FUNCTION_NAMES.has(name);
 }
 
+function isWrapperNode(node: Node): node is WrapperExpression {
+  return WRAPPER_NODE_TYPES.has(node.type);
+}
+
+function unwrapExpression(expr: Expression): Expression {
+  let current = expr;
+  while (isWrapperNode(current)) {
+    current = current.expression;
+  }
+  return current;
+}
+
+type PropertyPath = readonly [string, ...string[]];
+type SelectorPaths = readonly [PropertyPath, ...PropertyPath[]];
+type FoldedValue = string | readonly string[] | readonly PropertyPath[];
+
 /**
  * Project the property paths collected from a selector into the value each
  * compile-time API would return. For example, `[["user", "name"]]` becomes
  * `"name"` for `nameOf`, `["user", "name"]` for `pathOf`, and
  * `"['user']['name']"` for `pathStringOf`.
  */
-function projectSelectorPaths(name: FunctionName, mode: EntryMode, paths: string[][]): unknown {
+function projectSelectorPaths(
+  name: FunctionName,
+  mode: EntryMode,
+  paths: SelectorPaths,
+): FoldedValue {
+  const [firstPath] = paths;
   switch (name) {
     case "nameOf":
-      return paths[0]![paths[0]!.length - 1]!;
+      return firstPath[firstPath.length - 1] ?? firstPath[0];
     case "namesOf":
-      return paths.map((path) => path[path.length - 1]!);
+      return paths.map((path) => path[path.length - 1] ?? path[0]);
     case "pathOf":
-      return paths[0]!;
+      return firstPath;
     case "pathsOf":
       return paths;
     case "pathStringOf":
-      return toPathString(paths[0]!, mode);
+      return toPathString(firstPath, mode);
     case "pathStringsOf":
       return paths.map((path) => toPathString(path, mode));
   }
@@ -102,11 +158,21 @@ interface FunctionBinding {
   readonly mode: EntryMode;
 }
 
-interface RequireBindings {
+interface CallTargets {
   readonly functions: ReadonlyMap<Binding, FunctionBinding>;
   readonly namespaces: ReadonlyMap<Binding, EntryMode>;
-  readonly calls: ReadonlyMap<CallExpression, EntryMode>;
-  readonly vars: readonly PrunableRequireVar[];
+  readonly requireCalls: ReadonlyMap<CallExpression, EntryMode>;
+}
+
+interface CollectedBindings {
+  readonly targets: CallTargets;
+  readonly prunable: PrunableBindings;
+}
+
+interface CollectedImport {
+  readonly functions: readonly (readonly [Binding, FunctionBinding])[];
+  readonly namespace?: readonly [Binding, EntryMode];
+  readonly prunable: PrunableImport;
 }
 
 /**
@@ -118,63 +184,92 @@ function isImmutableSingleDeclaration(binding: Binding): boolean {
 }
 
 function getStaticPropertyKey(
-  key: Node,
+  key: PropertyKey,
   computed: boolean,
   allowNumber = false,
 ): string | undefined {
-  if (!computed && is.Identifier(key)) {
+  if (!computed && key.type === "Identifier") {
     return key.name;
   }
-  if (is.StringLiteral(key)) {
+  if (key.type === "Literal" && typeof key.value === "string") {
     return key.value;
   }
-  if (allowNumber && is.NumericLiteral(key)) {
+  if (allowNumber && key.type === "Literal" && typeof key.value === "number") {
     return String(key.value);
   }
   return undefined;
 }
 
-function findEnclosingDeclarator(
-  file: SourceFile,
-  node: CallExpression,
-): VariableDeclarator | undefined {
-  for (const ancestor of file.ancestors(node)) {
-    if (ancestor === node || is.Wrapper(ancestor)) {
+function findEnclosingRequireDeclarator(
+  ancestors: readonly Node[],
+  callNode: CallExpression,
+):
+  | {
+      readonly declarator: VariableDeclarator;
+      readonly varDecl: VariableDeclaration;
+      readonly declParent: Node | undefined;
+    }
+  | undefined {
+  for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+    const ancestor = ancestors[index]!;
+    if (isWrapperNode(ancestor)) {
       continue;
     }
-    return is.VariableDeclarator(ancestor) ? ancestor : undefined;
+    if (
+      ancestor.type !== "VariableDeclarator" ||
+      ancestor.init === null ||
+      unwrapExpression(ancestor.init) !== callNode
+    ) {
+      return undefined;
+    }
+    const varDecl = index >= 1 ? ancestors[index - 1] : undefined;
+    if (varDecl?.type !== "VariableDeclaration") {
+      return undefined;
+    }
+    return {
+      declarator: ancestor,
+      varDecl,
+      declParent: index >= 2 ? ancestors[index - 2] : undefined,
+    };
   }
   return undefined;
 }
 
 function registerRequireDeclarator(
-  file: SourceFile,
+  semantic: Semantic,
   declarator: VariableDeclarator,
+  varDecl: VariableDeclaration,
+  declParent: Node | undefined,
   mode: EntryMode,
   functions: Map<Binding, FunctionBinding>,
   namespaces: Map<Binding, EntryMode>,
-  requireVarMap: Map<VariableDeclaration, ParsedRequireDeclarator[]>,
+  requireVarMap: Map<
+    VariableDeclaration,
+    { readonly removableStatement: boolean; readonly declarators: ParsedRequireDeclarator[] }
+  >,
 ): void {
-  const varDecl = file.parentOf(declarator);
-  if (!is.VariableDeclaration(varDecl) || (varDecl.kind !== "const" && varDecl.kind !== "let")) {
+  if (varDecl.kind !== "const" && varDecl.kind !== "let") {
     return;
   }
 
   const declaratorIndex = varDecl.declarations.indexOf(declarator);
-  const declParent = file.parentOf(varDecl);
-  const isPrunable = !is.ExportNamedDeclaration(declParent);
+  const isPrunable = declParent?.type !== "ExportNamedDeclaration";
 
   const addPrunableDeclarator = (parsed: ParsedRequireDeclarator): void => {
     if (!isPrunable) {
       return;
     }
-    const existing = requireVarMap.get(varDecl) ?? [];
-    existing.push(parsed);
-    requireVarMap.set(varDecl, existing);
+    requireVarMap
+      .getOrInsertComputed(varDecl, () => ({
+        removableStatement:
+          declParent !== undefined && REMOVABLE_DECLARATION_PARENTS.has(declParent.type),
+        declarators: [],
+      }))
+      .declarators.push(parsed);
   };
 
-  if (is.Identifier(declarator.id)) {
-    const binding = file.bindingOf(declarator.id);
+  if (declarator.id.type === "Identifier") {
+    const binding = semantic.bindingOf(declarator.id);
     if (binding && isImmutableSingleDeclaration(binding)) {
       namespaces.set(binding, mode);
       addPrunableDeclarator({ kind: "identifier", index: declaratorIndex, binding });
@@ -182,138 +277,267 @@ function registerRequireDeclarator(
     return;
   }
 
-  if (!is.ObjectPattern(declarator.id)) {
+  if (declarator.id.type !== "ObjectPattern") {
     return;
   }
 
   const { properties } = declarator.id;
-  const hasRestElement = properties.some(is.RestElement);
-  const boundProps = properties.flatMap((prop, index) => {
-    if (!is.Property(prop) || !is.Identifier(prop.value)) {
-      return [];
-    }
-    const propName = getStaticPropertyKey(prop.key, prop.computed);
-    if (!propName || !isFunctionName(propName)) {
-      return [];
-    }
-    const binding = file.bindingOf(prop.value);
-    if (!binding || !isImmutableSingleDeclaration(binding)) {
-      return [];
-    }
-    functions.set(binding, { name: propName, mode });
-    return [{ index, binding }];
-  });
+  const hasRestElement = properties.some((prop) => prop.type === "RestElement");
+  const resolvedProps = properties
+    .entries()
+    .map(([index, prop]) => {
+      if (prop.type !== "Property" || prop.value.type !== "Identifier") {
+        return undefined;
+      }
+      const propName = getStaticPropertyKey(prop.key, prop.computed);
+      if (!propName || !isFunctionName(propName)) {
+        return undefined;
+      }
+      const binding = semantic.bindingOf(prop.value);
+      if (!binding || !isImmutableSingleDeclaration(binding)) {
+        return undefined;
+      }
+      return { index, binding, name: propName };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+    .toArray();
 
-  if (boundProps.length > 0) {
+  if (resolvedProps.length > 0) {
+    resolvedProps.forEach(({ binding, name }) => {
+      functions.set(binding, { name, mode });
+    });
     addPrunableDeclarator({
       kind: "objectPattern",
       index: declaratorIndex,
       properties,
       hasRestElement,
-      boundProps,
+      boundProps: resolvedProps.map(({ index, binding }) => ({ index, binding })),
     });
   }
 }
 
-function collectRequireBindings(
-  file: SourceFile,
-  requireImports: readonly Import[],
-): RequireBindings {
-  const functions = new Map<Binding, FunctionBinding>();
-  const namespaces = new Map<Binding, EntryMode>();
-  const calls = new Map<CallExpression, EntryMode>();
-  const requireVarMap = new Map<VariableDeclaration, ParsedRequireDeclarator[]>();
-
-  for (const imp of requireImports) {
-    if (!is.CallExpression(imp.node) || imp.node.optional || imp.node.arguments.length !== 1) {
-      continue;
-    }
-    const mode = resolveEntryMode(imp.specifier);
-    if (mode === undefined) {
-      continue;
-    }
-    calls.set(imp.node, mode);
-    const declarator = findEnclosingDeclarator(file, imp.node);
-    if (declarator) {
-      registerRequireDeclarator(file, declarator, mode, functions, namespaces, requireVarMap);
-    }
-  }
-
-  const vars: PrunableRequireVar[] = Array.from(requireVarMap.entries(), ([decl, declarators]) => {
-    const declParent = file.parentOf(decl);
-    return {
-      decl,
-      removableStatement: is.oneOf(declParent, REMOVABLE_DECLARATION_PARENTS),
-      declarators,
-    };
-  });
-
-  return { functions, namespaces, calls, vars };
+function hasAmbientModuleAncestor(ancestors: readonly Node[]): boolean {
+  return ancestors.some((node) => node.type === "TSModuleDeclaration" && node.declare);
 }
 
-function resolveCallTarget(
-  file: SourceFile,
-  callee: Expression | Super,
-  requireBindings: RequireBindings,
-): FunctionBinding | undefined {
-  if (is.Super(callee)) {
+function collectImportDeclaration(
+  decl: ImportDeclaration,
+  semantic: Semantic,
+): CollectedImport | undefined {
+  if (decl.importKind === "type") {
+    return undefined;
+  }
+  const mode = resolveEntryMode(decl.source.value);
+  if (mode === undefined) {
     return undefined;
   }
 
-  const unwrapped = unwrap(callee);
-  if (is.Identifier(unwrapped)) {
-    const binding = file.bindingOf(unwrapped);
-    if (!binding) {
-      return undefined;
+  let defaultSpec: ImportDefaultSpecifier | undefined;
+  let namespaceSpec: PrunableImportNamespace | undefined;
+  let namespace: readonly [Binding, EntryMode] | undefined;
+  const namedSpecs: PrunableImportNamed[] = [];
+  const functions: (readonly [Binding, FunctionBinding])[] = [];
+  let hasValueSpecifier = false;
+
+  for (const spec of decl.specifiers) {
+    if (spec.type === "ImportDefaultSpecifier") {
+      defaultSpec = spec;
+      continue;
     }
-    const imp = binding.import;
-    if (
-      imp &&
-      !imp.typeOnly &&
-      imp.kind === "named" &&
-      binding.has(BindingFlags.ValueImport) &&
-      imp.name !== null &&
-      isFunctionName(imp.name)
-    ) {
-      const mode = resolveEntryMode(imp.specifier);
-      if (mode !== undefined) {
-        return { name: imp.name, mode };
+    if (spec.type === "ImportNamespaceSpecifier") {
+      const binding = semantic.bindingOf(spec.local);
+      if (binding?.isValue) {
+        hasValueSpecifier = true;
+        namespaceSpec = { spec, binding };
+        namespace = [binding, mode];
+      } else {
+        namespaceSpec = { spec };
       }
+      continue;
     }
-    return requireBindings.functions.get(binding);
+    if (spec.importKind === "type") {
+      namedSpecs.push({ spec });
+      continue;
+    }
+    const binding = semantic.bindingOf(spec.local);
+    if (!binding?.isValue) {
+      namedSpecs.push({ spec });
+      continue;
+    }
+    hasValueSpecifier = true;
+    namedSpecs.push({ spec, binding });
+    const importedName =
+      spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+    if (isFunctionName(importedName)) {
+      functions.push([binding, { name: importedName, mode }]);
+    }
   }
 
-  if (is.MemberExpression(unwrapped)) {
-    if (unwrapped.optional || is.Super(unwrapped.object)) {
+  if (!hasValueSpecifier) {
+    return undefined;
+  }
+
+  return {
+    functions,
+    namespace,
+    prunable: {
+      decl,
+      defaultSpec,
+      namespaceSpec,
+      namedSpecs,
+    },
+  };
+}
+
+function collectModuleBindings(
+  program: Program,
+  semantic: Semantic,
+  hasRequire: boolean,
+): CollectedBindings {
+  const functions = new Map<Binding, FunctionBinding>();
+  const namespaces = new Map<Binding, EntryMode>();
+  const requireCalls = new Map<CallExpression, EntryMode>();
+  const imports: PrunableImport[] = [];
+  const importEquals: PrunableImportEquals[] = [];
+  const requireVarMap = new Map<
+    VariableDeclaration,
+    { readonly removableStatement: boolean; readonly declarators: ParsedRequireDeclarator[] }
+  >();
+
+  // Runtime ESM imports are top-level only; scanning program.body keeps
+  // ambient `declare module` imports untouched regardless of `hasRequire`.
+  program.body
+    .values()
+    .filter((stmt): stmt is ImportDeclaration => stmt.type === "ImportDeclaration")
+    .map((stmt) => collectImportDeclaration(stmt, semantic))
+    .filter((entry): entry is CollectedImport => entry !== undefined)
+    .forEach((entry) => {
+      entry.functions.forEach(([binding, target]) => {
+        functions.set(binding, target);
+      });
+      if (entry.namespace) {
+        namespaces.set(entry.namespace[0], entry.namespace[1]);
+      }
+      imports.push(entry.prunable);
+    });
+
+  if (hasRequire) {
+    const hooks: WalkHooks<undefined, Node> = {
+      TSImportEqualsDeclaration(decl, ctx) {
+        if (
+          decl.importKind === "type" ||
+          decl.moduleReference.type !== "TSExternalModuleReference" ||
+          hasAmbientModuleAncestor(ctx.ancestors())
+        ) {
+          return;
+        }
+        const mode = resolveEntryMode(decl.moduleReference.expression.value);
+        if (mode === undefined) {
+          return;
+        }
+        const binding = semantic.bindingOf(decl.id);
+        if (!binding?.isValue) {
+          return;
+        }
+        namespaces.set(binding, mode);
+        if (ctx.parent?.type !== "ExportNamedDeclaration") {
+          importEquals.push({ decl, binding });
+        }
+      },
+
+      CallExpression(node, ctx) {
+        if (node.optional || node.arguments.length !== 1) {
+          return;
+        }
+        if (
+          node.callee.type !== "Identifier" ||
+          node.callee.name !== "require" ||
+          semantic.bindingOf(node.callee) !== null
+        ) {
+          return;
+        }
+        const [arg] = node.arguments;
+        if (arg?.type !== "Literal" || typeof arg.value !== "string") {
+          return;
+        }
+        const mode = resolveEntryMode(arg.value);
+        if (mode === undefined) {
+          return;
+        }
+        requireCalls.set(node, mode);
+
+        const enclosing = findEnclosingRequireDeclarator(ctx.ancestors(), node);
+        if (enclosing) {
+          registerRequireDeclarator(
+            semantic,
+            enclosing.declarator,
+            enclosing.varDecl,
+            enclosing.declParent,
+            mode,
+            functions,
+            namespaces,
+            requireVarMap,
+          );
+        }
+      },
+    };
+
+    walk<Program, undefined, Node>(program, hooks);
+  }
+
+  const requireVars: PrunableRequireVar[] = requireVarMap
+    .entries()
+    .map(([decl, { removableStatement, declarators }]) => ({
+      decl,
+      removableStatement,
+      declarators,
+    }))
+    .toArray();
+
+  return {
+    targets: {
+      functions,
+      namespaces,
+      requireCalls,
+    },
+    prunable: {
+      imports,
+      importEquals,
+      requireVars,
+    },
+  };
+}
+
+function resolveCallTarget(
+  semantic: Semantic,
+  callee: Expression,
+  targets: CallTargets,
+): FunctionBinding | undefined {
+  const unwrapped = unwrapExpression(callee);
+  if (unwrapped.type === "Identifier") {
+    const binding = semantic.bindingOf(unwrapped);
+    return binding ? targets.functions.get(binding) : undefined;
+  }
+
+  if (unwrapped.type === "MemberExpression") {
+    if (unwrapped.optional) {
       return undefined;
     }
     const propName = getStaticPropertyKey(unwrapped.property, unwrapped.computed);
     if (!propName || !isFunctionName(propName)) {
       return undefined;
     }
-    const obj = unwrap(unwrapped.object);
-    if (is.Identifier(obj)) {
-      const binding = file.bindingOf(obj);
+    const obj = unwrapExpression(unwrapped.object);
+    if (obj.type === "Identifier") {
+      const binding = semantic.bindingOf(obj);
       if (!binding) {
         return undefined;
       }
-      const imp = binding.import;
-      if (
-        imp &&
-        !imp.typeOnly &&
-        (imp.kind === "namespace" || imp.kind === "importEquals") &&
-        binding.has(BindingFlags.ValueImport)
-      ) {
-        const mode = resolveEntryMode(imp.specifier);
-        if (mode !== undefined) {
-          return { name: propName, mode };
-        }
-      }
-      const mode = requireBindings.namespaces.get(binding);
+      const mode = targets.namespaces.get(binding);
       return mode !== undefined ? { name: propName, mode } : undefined;
     }
-    if (is.CallExpression(obj)) {
-      const mode = requireBindings.calls.get(obj);
+    if (obj.type === "CallExpression") {
+      const mode = targets.requireCalls.get(obj);
       return mode !== undefined ? { name: propName, mode } : undefined;
     }
   }
@@ -326,7 +550,10 @@ function resolveCallTarget(
  * omitting the parameter identifier itself (`value.user.name` becomes
  * `["user", "name"]`). Optional chaining and dynamic keys return `undefined`.
  */
-function getMemberExpressionPath(expr: MemberExpression, paramName: string): string[] | undefined {
+function getMemberExpressionPath(
+  expr: MemberExpression,
+  paramName: string,
+): PropertyPath | undefined {
   if (expr.optional) {
     return undefined;
   }
@@ -334,11 +561,11 @@ function getMemberExpressionPath(expr: MemberExpression, paramName: string): str
   if (property === undefined) {
     return undefined;
   }
-  const object = unwrap(expr.object);
-  if (is.Identifier(object)) {
+  const object = unwrapExpression(expr.object);
+  if (object.type === "Identifier") {
     return object.name === paramName ? [property] : undefined;
   }
-  if (is.MemberExpression(object)) {
+  if (object.type === "MemberExpression") {
     const parentPath = getMemberExpressionPath(object, paramName);
     return parentPath && [...parentPath, property];
   }
@@ -349,32 +576,42 @@ function getMemberExpressionPath(expr: MemberExpression, paramName: string): str
  * Accept the small selector language that the transform can prove safe:
  * `value => value.user.name`, or a non-empty comma sequence such as
  * `value => (value.first, value.last)`. Every expression must start at the
- * first arrow parameter and have a fully static path; otherwise the whole call
+ * sole arrow parameter and have a fully static path; otherwise the whole call
  * stays in place rather than producing a partial result.
  */
-function getSelectorPaths(selector: Expression): string[][] | undefined {
-  const fn = unwrap(selector);
-  if (!is.ArrowFunctionExpression(fn) || fn.async) {
+function getSelectorPaths(selector: Expression): SelectorPaths | undefined {
+  const fn = unwrapExpression(selector);
+  if (fn.type !== "ArrowFunctionExpression" || fn.async || fn.params.length !== 1) {
     return undefined;
   }
 
   const [parameter] = fn.params;
-  if (!is.Identifier(parameter) || is.BlockStatement(fn.body)) {
+  if (parameter?.type !== "Identifier" || fn.body.type === "BlockStatement") {
     return undefined;
   }
 
-  const body = unwrap(fn.body);
-  const memberExpressions = is.MemberExpression(body)
-    ? [body]
-    : is.SequenceExpression(body) && body.expressions.length > 0
-      ? body.expressions.map(unwrap)
-      : undefined;
-  if (!memberExpressions?.every(is.MemberExpression)) {
+  const body = unwrapExpression(fn.body);
+  if (body.type === "MemberExpression") {
+    const path = getMemberExpressionPath(body, parameter.name);
+    return path ? [path] : undefined;
+  }
+  if (body.type !== "SequenceExpression" || body.expressions.length === 0) {
     return undefined;
   }
 
-  const paths = memberExpressions.map((expr) => getMemberExpressionPath(expr, parameter.name));
-  return paths.every((path): path is string[] => path !== undefined) ? paths : undefined;
+  const paths = body.expressions
+    .values()
+    .map(unwrapExpression)
+    .filter((expr): expr is MemberExpression => expr.type === "MemberExpression")
+    .map((expr) => getMemberExpressionPath(expr, parameter.name))
+    .filter((path): path is PropertyPath => path !== undefined)
+    .toArray();
+  if (paths.length !== body.expressions.length) {
+    return undefined;
+  }
+
+  const [firstPath, ...restPaths] = paths;
+  return firstPath ? [firstPath, ...restPaths] : undefined;
 }
 
 export interface TransformOutput {
@@ -385,62 +622,56 @@ export interface TransformOutput {
 /**
  * Parse and analyze the module once, then replace recognized compile-time API
  * calls in-place with JSON literals and emit an accurate V3 source map.
- * Parser diagnostics are surfaced as syntax errors so invalid source is never
+ * Parser diagnostics throw as `SyntaxError` so invalid source is never
  * silently skipped, and untouched modules return `null`.
  */
 export function transform(code: string, id = "source.ts"): TransformOutput | null {
   const cleanId = stripQueryAndHash(id);
-  const file = parse(code, { path: cleanId, analyze: true, tokens: true });
-  const diagnostic = file.diagnostics.find(({ severity }) => severity === "error");
-  if (diagnostic) {
-    throw new SyntaxError(diagnostic.message);
-  }
+  const normalizedId = cleanId.toLowerCase();
+  const { program, comments, semantic } = parseSync(code, {
+    lang: langFromPath(normalizedId),
+    sourceType: sourceTypeFromPath(normalizedId),
+    semantic: true,
+    comments: "all",
+  });
 
-  const targetImports = file.imports.filter(
-    (imp) =>
-      !imp.typeOnly &&
-      (imp.kind === "named" ||
-        imp.kind === "namespace" ||
-        imp.kind === "importEquals" ||
-        imp.kind === "require") &&
-      resolveEntryMode(imp.specifier) !== undefined,
-  );
-  if (targetImports.length === 0) {
+  const collected = collectModuleBindings(program, semantic, code.includes("require"));
+  if (
+    collected.targets.functions.size === 0 &&
+    collected.targets.namespaces.size === 0 &&
+    collected.targets.requireCalls.size === 0
+  ) {
     return null;
   }
-
-  const requireBindings = collectRequireBindings(
-    file,
-    targetImports.filter((imp) => imp.kind === "require"),
-  );
 
   const s = new MagicString(code);
   const foldedSpans: Span[] = [];
 
-  walk(file.program, {
+  walk<Program, undefined, Node>(program, {
     CallExpression(node, context) {
       if (node.optional) {
         return;
       }
 
-      const target = resolveCallTarget(file, node.callee, requireBindings);
+      const target = resolveCallTarget(semantic, node.callee, collected.targets);
       if (!target) {
         return;
       }
 
-      // A leading spread shifts argument positions at runtime and can throw
-      // during iteration, so skip any call with a spread in the first two args.
-      if (node.arguments.slice(0, 2).some(is.SpreadElement)) {
+      // Only 1-arg `api(selector)` and 2-arg `api(object, selector)` forms are
+      // foldable; extra args or spreads can carry side effects or throw at runtime.
+      const [firstArg, secondArg] = node.arguments;
+      if (
+        node.arguments.length === 0 ||
+        node.arguments.length > 2 ||
+        !firstArg ||
+        firstArg.type === "SpreadElement" ||
+        secondArg?.type === "SpreadElement"
+      ) {
         return;
       }
 
-      // The APIs support both `api(selector)` and `api(object, selector)`;
-      // only the selector carries the property path to fold.
-      const selector = node.arguments[1] ?? node.arguments[0];
-      if (!selector || is.SpreadElement(selector)) {
-        return;
-      }
-
+      const selector = secondArg ?? firstArg;
       const paths = getSelectorPaths(selector);
       if (paths) {
         const properties = projectSelectorPaths(target.name, target.mode, paths);
@@ -457,20 +688,17 @@ export function transform(code: string, id = "source.ts"): TransformOutput | nul
     return null;
   }
 
-  const edits = planPruningEdits(
-    file,
-    targetImports,
-    requireBindings.vars,
-    [...requireBindings.functions.keys(), ...requireBindings.namespaces.keys()],
+  planPruningEdits(
+    { code, comments, contentStart: program.hashbang?.end ?? 0 },
+    collected.prunable,
     foldedSpans,
-  );
-  for (const edit of edits) {
+  ).forEach((edit) => {
     if (edit.replacement.length > 0) {
       s.overwrite(edit.start, edit.end, edit.replacement);
     } else {
       s.remove(edit.start, edit.end);
     }
-  }
+  });
 
   return {
     code: s.toString(),

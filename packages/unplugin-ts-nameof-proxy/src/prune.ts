@@ -1,19 +1,48 @@
-import {
-  type Binding,
-  BindingFlags,
-  type BindingProperty,
-  type Comment,
-  type Import,
-  type ImportDeclaration,
-  type RestElement,
-  type SourceFile,
-  type Span,
-  TokenKind,
-  type TokenList,
-  type TSImportEqualsDeclaration,
-  type VariableDeclaration,
-} from "yuku";
-import { is } from "yuku/utils";
+import type {
+  Binding,
+  BindingProperty,
+  BindingRestElement,
+  Comment,
+  ImportDeclaration,
+  ImportDefaultSpecifier,
+  ImportNamespaceSpecifier,
+  ImportSpecifier,
+  TSImportEqualsDeclaration,
+  VariableDeclaration,
+} from "@swc-next/parser";
+
+export interface Span {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface SourceContext {
+  readonly code: string;
+  readonly comments: readonly Comment[];
+  readonly contentStart: number;
+}
+
+export interface PrunableImportNamespace {
+  readonly spec: ImportNamespaceSpecifier;
+  readonly binding?: Binding;
+}
+
+export interface PrunableImportNamed {
+  readonly spec: ImportSpecifier;
+  readonly binding?: Binding;
+}
+
+export interface PrunableImport {
+  readonly decl: ImportDeclaration;
+  readonly defaultSpec?: ImportDefaultSpecifier;
+  readonly namespaceSpec?: PrunableImportNamespace;
+  readonly namedSpecs: readonly PrunableImportNamed[];
+}
+
+export interface PrunableImportEquals {
+  readonly decl: TSImportEqualsDeclaration;
+  readonly binding: Binding;
+}
 
 export interface TextEdit {
   readonly start: number;
@@ -35,7 +64,7 @@ export type ParsedRequireDeclarator =
   | {
       readonly kind: "objectPattern";
       readonly index: number;
-      readonly properties: readonly (BindingProperty | RestElement)[];
+      readonly properties: readonly (BindingProperty | BindingRestElement)[];
       readonly hasRestElement: boolean;
       readonly boundProps: readonly BoundObjectProperty[];
     };
@@ -46,56 +75,145 @@ export interface PrunableRequireVar {
   readonly declarators: readonly ParsedRequireDeclarator[];
 }
 
-const ASI_SAFE_PREV_TOKENS: ReadonlySet<TokenKind> = new Set([
-  TokenKind.Semicolon,
-  TokenKind.LeftBrace,
-  TokenKind.Colon,
-]);
+export interface PrunableBindings {
+  readonly imports: readonly PrunableImport[];
+  readonly importEquals: readonly PrunableImportEquals[];
+  readonly requireVars: readonly PrunableRequireVar[];
+}
 
-const ASI_CONTINUATION_TOKENS: ReadonlySet<TokenKind> = new Set([
-  TokenKind.LeftBracket,
-  TokenKind.LeftParen,
-  TokenKind.LessThan,
-  TokenKind.RegexLiteral,
-  TokenKind.Slash,
-  TokenKind.NoSubstitutionTemplate,
-  TokenKind.TemplateHead,
-  TokenKind.Plus,
-  TokenKind.Minus,
-]);
+interface PreparedSource extends SourceContext {
+  readonly commentByStart: ReadonlyMap<number, Comment>;
+  readonly commentByEnd: ReadonlyMap<number, Comment>;
+}
+
+interface PrunePlan {
+  readonly statement?: Span;
+  readonly edits: Iterable<TextEdit>;
+}
+
+const EMPTY_COMMENT_MAP: ReadonlyMap<number, Comment> = new Map();
+const ASI_SAFE_PREV_CHARS: ReadonlySet<string> = new Set([";", "{", ":"]);
+const IDENT_OR_DIGIT_END = /[\p{ID_Continue}$]$/u;
+const IDENT_OR_DIGIT_START = /^(?:[\p{ID_Continue}$]|\\u)/u;
+const HEX_DIGIT = /^[0-9a-fA-F]$/;
+
+function prepareSource(source: SourceContext): PreparedSource {
+  if (source.comments.length === 0) {
+    return {
+      ...source,
+      commentByStart: EMPTY_COMMENT_MAP,
+      commentByEnd: EMPTY_COMMENT_MAP,
+    };
+  }
+  const commentByStart = new Map<number, Comment>();
+  const commentByEnd = new Map<number, Comment>();
+  source.comments.forEach((comment) => {
+    commentByStart.set(comment.start, comment);
+    commentByEnd.set(comment.end, comment);
+  });
+  return {
+    ...source,
+    commentByStart,
+    commentByEnd,
+  };
+}
+
+function endsWithIdentifierToken(code: string, end: number): boolean {
+  if (IDENT_OR_DIGIT_END.test(code.slice(Math.max(0, end - 2), end))) {
+    return true;
+  }
+  if (code[end - 1] !== "}") {
+    return false;
+  }
+  let cursor = end - 2;
+  while (cursor >= 0 && HEX_DIGIT.test(code[cursor]!)) {
+    cursor -= 1;
+  }
+  return cursor < end - 2 && cursor >= 2 && code.slice(cursor - 2, cursor + 1) === "\\u{";
+}
+
+function startsWithIdentifierToken(code: string, start: number): boolean {
+  return IDENT_OR_DIGIT_START.test(code.slice(start, start + 2));
+}
+
+function skipTriviaForward(source: PreparedSource, index: number): number {
+  const { code, commentByStart } = source;
+  let cursor = index;
+  while (cursor < code.length) {
+    if (/\s/.test(code[cursor]!)) {
+      cursor += 1;
+      continue;
+    }
+    const comment = commentByStart.get(cursor);
+    if (comment) {
+      cursor = comment.end;
+      continue;
+    }
+    break;
+  }
+  return cursor;
+}
+
+function skipTriviaBackward(source: PreparedSource, index: number): number {
+  const { code, commentByEnd } = source;
+  let cursor = index;
+  while (cursor > 0) {
+    if (/\s/.test(code[cursor - 1]!)) {
+      cursor -= 1;
+      continue;
+    }
+    const comment = commentByEnd.get(cursor);
+    if (comment) {
+      cursor = comment.start;
+      continue;
+    }
+    break;
+  }
+  return cursor;
+}
+
+function isAsiContinuationStart(code: string, index: number): boolean {
+  const char = code[index];
+  if (char === "[" || char === "(" || char === "<" || char === "/" || char === "`") {
+    return true;
+  }
+  if (char === "+") {
+    return code[index + 1] !== "+";
+  }
+  if (char === "-") {
+    return code[index + 1] !== "-";
+  }
+  return false;
+}
 
 function isInsideSpan(node: Span, spans: readonly Span[]): boolean {
   return spans.some((span) => node.start >= span.start && node.end <= span.end);
 }
 
 function collectUnusedBindings(
-  bindings: readonly Binding[],
+  bindings: IteratorObject<Binding>,
   foldedSpans: readonly Span[],
 ): ReadonlySet<Binding> {
   return new Set(
     bindings.filter(
       (binding) =>
-        !binding.has(BindingFlags.Exported) &&
         binding.references.length > 0 &&
-        binding.references.every((ref) => isInsideSpan(ref.node, foldedSpans)),
+        binding.references.every(
+          (ref) => ref.node !== undefined && isInsideSpan(ref.node, foldedSpans),
+        ),
     ),
   );
 }
 
-function isMergingToken(tokens: TokenList, index: number): boolean {
-  return tokens.isIdentifierLike(index) || tokens.isNumericLiteral(index);
-}
-
-function createRemovalEdit(tokens: TokenList, start: number, end: number): TextEdit {
-  const prevTok = tokens.before(start);
-  const nextTok = tokens.after(end);
+function createRemovalEdit(source: PreparedSource, start: number, end: number): TextEdit {
+  const { code } = source;
   const mergesTokens =
-    prevTok !== -1 &&
-    nextTok !== -1 &&
-    tokens.end(prevTok) === start &&
-    tokens.start(nextTok) === end &&
-    isMergingToken(tokens, prevTok) &&
-    isMergingToken(tokens, nextTok);
+    start > 0 &&
+    end < code.length &&
+    skipTriviaBackward(source, start) === start &&
+    skipTriviaForward(source, end) === end &&
+    endsWithIdentifierToken(code, start) &&
+    startsWithIdentifierToken(code, end);
 
   return {
     start,
@@ -117,11 +235,11 @@ function hasCommentInRange(comments: readonly Comment[], start: number, end: num
 }
 
 function getFullLineRemovalSpan(
-  code: string,
+  source: PreparedSource,
   start: number,
   end: number,
-  comments: readonly Comment[],
 ): Span | undefined {
+  const { code, commentByStart } = source;
   let lineStart = start;
   while (lineStart > 0 && (code[lineStart - 1] === " " || code[lineStart - 1] === "\t")) {
     lineStart -= 1;
@@ -134,7 +252,7 @@ function getFullLineRemovalSpan(
   let cursor = end;
   while (cursor < code.length) {
     cursor = skipHorizontalSpaces(code, cursor);
-    const comment = comments.find((item) => item.start === cursor);
+    const comment = commentByStart.get(cursor);
     if (comment) {
       const commentText = code.slice(comment.start, comment.end);
       if (!commentText.includes("\n") && !commentText.includes("\r")) {
@@ -154,153 +272,160 @@ function getFullLineRemovalSpan(
   return undefined;
 }
 
-function groupContiguousIndices(
+function* groupContiguousIndices(
   length: number,
   indices: ReadonlySet<number>,
-): readonly (readonly [number, number])[] {
-  return Array.from({ length }, (_, index) => index)
-    .filter((index) => indices.has(index))
-    .reduce<Array<[number, number]>>((runs, index) => {
-      const previous = runs[runs.length - 1];
-      if (previous && previous[1] === index - 1) {
-        previous[1] = index;
-      } else {
-        runs.push([index, index]);
-      }
-      return runs;
-    }, []);
+): Generator<readonly [number, number]> {
+  let index = 0;
+  while (index < length) {
+    if (!indices.has(index)) {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index + 1 < length && indices.has(index + 1)) {
+      index += 1;
+    }
+    yield [start, index];
+    index += 1;
+  }
 }
 
-function planCommaListRemovals(
-  file: SourceFile,
+function* planCommaListRemovals(
+  source: PreparedSource,
   items: readonly Span[],
   removedIndices: ReadonlySet<number>,
-): readonly TextEdit[] {
+): Generator<TextEdit> {
   if (removedIndices.size === 0) {
-    return [];
+    return;
   }
 
-  const { source: code, tokens, comments } = file;
+  const { code, comments } = source;
 
-  return groupContiguousIndices(items.length, removedIndices).flatMap(([startIdx, endIdx]) => {
+  for (const [startIdx, endIdx] of groupContiguousIndices(items.length, removedIndices)) {
     const startItem = items[startIdx]!;
     const endItem = items[endIdx]!;
 
     if (endIdx < items.length - 1) {
-      const commaTok = tokens.after(endItem.end);
-      if (commaTok === -1 || tokens.kind(commaTok) !== TokenKind.Comma) {
-        return [];
+      const commaPos = skipTriviaForward(source, endItem.end);
+      if (code[commaPos] !== ",") {
+        continue;
       }
-      const commaEnd = tokens.end(commaTok);
-      const fullLine = getFullLineRemovalSpan(code, startItem.start, commaEnd, comments);
+      const commaEnd = commaPos + 1;
+      const fullLine = getFullLineRemovalSpan(source, startItem.start, commaEnd);
       if (fullLine) {
-        return [{ start: fullLine.start, end: fullLine.end, replacement: "" }];
+        yield { start: fullLine.start, end: fullLine.end, replacement: "" };
+      } else {
+        yield createRemovalEdit(source, startItem.start, skipHorizontalSpaces(code, commaEnd));
       }
-      return [createRemovalEdit(tokens, startItem.start, skipHorizontalSpaces(code, commaEnd))];
+      continue;
     }
 
     if (startIdx === 0) {
-      return [];
+      continue;
     }
 
     const prevItem = items[startIdx - 1]!;
-    const afterTok = tokens.after(endItem.end);
-    const commaBeforeTok = tokens.after(prevItem.end);
-    const commaBefore = commaBeforeTok !== -1 ? tokens.start(commaBeforeTok) : -1;
-    const hasCommaBefore = commaBeforeTok !== -1 && tokens.kind(commaBeforeTok) === TokenKind.Comma;
+    const afterPos = skipTriviaForward(source, endItem.end);
+    const commaBefore = skipTriviaForward(source, prevItem.end);
+    const hasCommaBefore = code[commaBefore] === ",";
 
-    if (afterTok !== -1 && tokens.kind(afterTok) === TokenKind.Comma) {
-      const trailingCommaEnd = tokens.end(afterTok);
-      const fullLine = getFullLineRemovalSpan(code, startItem.start, trailingCommaEnd, comments);
+    if (code[afterPos] === ",") {
+      const trailingCommaEnd = afterPos + 1;
+      const fullLine = getFullLineRemovalSpan(source, startItem.start, trailingCommaEnd);
       if (fullLine) {
-        return [{ start: fullLine.start, end: fullLine.end, replacement: "" }];
+        yield { start: fullLine.start, end: fullLine.end, replacement: "" };
+      } else {
+        const canTrimLeadingHorizontalSpaces =
+          hasCommaBefore && /^[ \t]*$/.test(code.slice(commaBefore + 1, startItem.start));
+        const removeStart = canTrimLeadingHorizontalSpaces ? commaBefore + 1 : startItem.start;
+        yield createRemovalEdit(source, removeStart, trailingCommaEnd);
       }
-      const canTrimLeadingHorizontalSpaces =
-        hasCommaBefore && /^[ \t]*$/.test(code.slice(commaBefore + 1, startItem.start));
-      const removeStart = canTrimLeadingHorizontalSpaces ? commaBefore + 1 : startItem.start;
-      return [createRemovalEdit(tokens, removeStart, trailingCommaEnd)];
+      continue;
     }
 
     if (!hasCommaBefore) {
-      return [];
+      continue;
     }
 
-    const fullLine = getFullLineRemovalSpan(code, startItem.start, endItem.end, comments);
+    const fullLine = getFullLineRemovalSpan(source, startItem.start, endItem.end);
     if (fullLine) {
-      return [
-        { start: commaBefore, end: commaBefore + 1, replacement: "" },
-        { start: fullLine.start, end: fullLine.end, replacement: "" },
-      ];
+      yield { start: commaBefore, end: commaBefore + 1, replacement: "" };
+      yield { start: fullLine.start, end: fullLine.end, replacement: "" };
+      continue;
     }
 
     if (!hasCommentInRange(comments, commaBefore + 1, startItem.start)) {
-      return [createRemovalEdit(tokens, commaBefore, endItem.end)];
+      yield createRemovalEdit(source, commaBefore, endItem.end);
+      continue;
     }
 
-    return [
-      { start: commaBefore, end: commaBefore + 1, replacement: "" },
-      createRemovalEdit(tokens, startItem.start, endItem.end),
-    ];
-  });
+    yield { start: commaBefore, end: commaBefore + 1, replacement: "" };
+    yield createRemovalEdit(source, startItem.start, endItem.end);
+  }
 }
 
-function findNamedImportCloseBrace(tokens: TokenList, lastNamedEnd: number): number | undefined {
-  let tok = tokens.after(lastNamedEnd);
-  if (tok !== -1 && tokens.kind(tok) === TokenKind.Comma) {
-    tok = tokens.after(tokens.end(tok));
+function findNamedImportCloseBrace(
+  source: PreparedSource,
+  lastNamedEnd: number,
+): number | undefined {
+  let cursor = skipTriviaForward(source, lastNamedEnd);
+  if (source.code[cursor] === ",") {
+    cursor = skipTriviaForward(source, cursor + 1);
   }
-  return tok !== -1 && tokens.kind(tok) === TokenKind.RightBrace ? tokens.end(tok) : undefined;
+  return source.code[cursor] === "}" ? cursor + 1 : undefined;
 }
 
 function planImportPrune(
-  file: SourceFile,
-  decl: ImportDeclaration,
+  source: PreparedSource,
+  entry: PrunableImport,
   unusedBindings: ReadonlySet<Binding>,
   foldedSpans: readonly Span[],
-): { readonly statement?: Span; readonly edits: readonly TextEdit[] } {
-  if (isInsideSpan(decl, foldedSpans)) {
+): PrunePlan {
+  if (isInsideSpan(entry.decl, foldedSpans)) {
     return { edits: [] };
   }
 
-  const defaultSpec = decl.specifiers.find(is.ImportDefaultSpecifier);
-  const namespaceSpec = decl.specifiers.find(is.ImportNamespaceSpecifier);
-  const namedSpecs = decl.specifiers.filter(is.ImportSpecifier);
-
-  const namespaceBinding = namespaceSpec ? file.bindingOf(namespaceSpec.local) : null;
+  const namespaceBinding = entry.namespaceSpec?.binding;
   const keepNamespace =
-    namespaceSpec !== undefined && !(namespaceBinding && unusedBindings.has(namespaceBinding));
+    entry.namespaceSpec !== undefined &&
+    !(namespaceBinding && unusedBindings.has(namespaceBinding));
 
   const removedNamedIndices = new Set(
-    namedSpecs.flatMap((spec, index) => {
-      const binding = file.bindingOf(spec.local);
-      return binding && unusedBindings.has(binding) ? [index] : [];
-    }),
+    entry.namedSpecs
+      .entries()
+      .filter(([, named]) => named.binding !== undefined && unusedBindings.has(named.binding))
+      .map(([index]) => index),
   );
-  const remainingNamedCount = namedSpecs.length - removedNamedIndices.size;
+  const remainingNamedCount = entry.namedSpecs.length - removedNamedIndices.size;
 
-  if (!defaultSpec && !keepNamespace && remainingNamedCount === 0) {
-    return { statement: decl, edits: [] };
+  if (!entry.defaultSpec && !keepNamespace && remainingNamedCount === 0) {
+    return { statement: entry.decl, edits: [] };
   }
 
-  if (defaultSpec && !keepNamespace && remainingNamedCount === 0) {
-    if (namespaceSpec) {
-      return { edits: [createRemovalEdit(file.tokens, defaultSpec.end, namespaceSpec.end)] };
+  if (entry.defaultSpec && !keepNamespace && remainingNamedCount === 0) {
+    if (entry.namespaceSpec) {
+      return {
+        edits: [createRemovalEdit(source, entry.defaultSpec.end, entry.namespaceSpec.spec.end)],
+      };
     }
-    const lastNamed = namedSpecs[namedSpecs.length - 1];
-    const closeBraceEnd = lastNamed
-      ? findNamedImportCloseBrace(file.tokens, lastNamed.end)
-      : undefined;
+    const lastNamed = entry.namedSpecs[entry.namedSpecs.length - 1]?.spec;
+    const closeBraceEnd = lastNamed ? findNamedImportCloseBrace(source, lastNamed.end) : undefined;
     return {
       edits:
         closeBraceEnd !== undefined
-          ? [createRemovalEdit(file.tokens, defaultSpec.end, closeBraceEnd)]
+          ? [createRemovalEdit(source, entry.defaultSpec.end, closeBraceEnd)]
           : [],
     };
   }
 
   if (remainingNamedCount > 0 && removedNamedIndices.size > 0) {
     return {
-      edits: planCommaListRemovals(file, namedSpecs, removedNamedIndices),
+      edits: planCommaListRemovals(
+        source,
+        entry.namedSpecs.map((named) => named.spec),
+        removedNamedIndices,
+      ),
     };
   }
 
@@ -323,17 +448,18 @@ function isDeclaratorCompletelyUnused(
 }
 
 function planRequireVarPrune(
-  file: SourceFile,
+  source: PreparedSource,
   requireVar: PrunableRequireVar,
   unusedBindings: ReadonlySet<Binding>,
   foldedSpans: readonly Span[],
-): { readonly statement?: Span; readonly edits: readonly TextEdit[] } {
+): PrunePlan {
   if (isInsideSpan(requireVar.decl, foldedSpans)) {
     return { edits: [] };
   }
 
   const removedDeclIndices = new Set(
     requireVar.declarators
+      .values()
       .filter((parsed) => isDeclaratorCompletelyUnused(parsed, unusedBindings))
       .map((parsed) => parsed.index),
   );
@@ -344,70 +470,109 @@ function planRequireVarPrune(
       : { edits: [] };
   }
 
-  const declEdits = planCommaListRemovals(file, requireVar.decl.declarations, removedDeclIndices);
+  const declEdits = planCommaListRemovals(source, requireVar.decl.declarations, removedDeclIndices);
 
-  const partialPatternEdits = requireVar.declarators.flatMap((parsed) => {
-    if (
-      removedDeclIndices.has(parsed.index) ||
-      parsed.kind !== "objectPattern" ||
-      parsed.hasRestElement
-    ) {
-      return [];
-    }
-    const removedPropIndices = new Set(
-      parsed.boundProps
-        .filter(({ binding }) => unusedBindings.has(binding))
-        .map(({ index }) => index),
-    );
-    return planCommaListRemovals(file, parsed.properties, removedPropIndices);
-  });
+  const partialPatternEdits = requireVar.declarators
+    .values()
+    .filter(
+      (parsed): parsed is Extract<ParsedRequireDeclarator, { kind: "objectPattern" }> =>
+        parsed.kind === "objectPattern" &&
+        !parsed.hasRestElement &&
+        !removedDeclIndices.has(parsed.index),
+    )
+    .flatMap((parsed) => {
+      const removedPropIndices = new Set(
+        parsed.boundProps
+          .values()
+          .filter(({ binding }) => unusedBindings.has(binding))
+          .map(({ index }) => index),
+      );
+      return planCommaListRemovals(source, parsed.properties, removedPropIndices);
+    });
 
-  return { edits: [...declEdits, ...partialPatternEdits] };
+  return { edits: Iterator.concat(declEdits, partialPatternEdits) };
 }
 
-function finalizeStatementRemovals(
-  file: SourceFile,
-  statements: readonly Span[],
-): readonly TextEdit[] {
-  if (statements.length === 0) {
-    return [];
+function* groupAdjacentStatements(
+  source: PreparedSource,
+  sorted: readonly Span[],
+): Generator<readonly [Span, ...Span[]]> {
+  let current: [Span, ...Span[]] | undefined;
+  let lastEnd = 0;
+
+  for (const stmt of sorted) {
+    if (current && skipTriviaForward(source, lastEnd) === stmt.start) {
+      current.push(stmt);
+    } else {
+      if (current) {
+        yield current;
+      }
+      current = [stmt];
+    }
+    lastEnd = stmt.end;
   }
 
-  const { source: code, tokens, comments } = file;
-  const sorted = [...statements].sort((left, right) => left.start - right.start);
-  const runs = sorted.reduce<Span[][]>((groups, stmt) => {
-    const previousGroup = groups[groups.length - 1];
-    const previousStmt = previousGroup?.[previousGroup.length - 1];
-    const nextTok = previousStmt ? tokens.after(previousStmt.end) : -1;
-    if (previousGroup && nextTok !== -1 && tokens.start(nextTok) === stmt.start) {
-      previousGroup.push(stmt);
-    } else {
-      groups.push([stmt]);
-    }
-    return groups;
-  }, []);
+  if (current) {
+    yield current;
+  }
+}
 
-  return runs.flatMap((run) => {
-    const first = run[0]!;
-    const last = run[run.length - 1]!;
-    const prevTok = tokens.before(first.start);
-    const nextTok = tokens.after(last.end);
+function* finalizeStatementRemovals(
+  source: PreparedSource,
+  statements: IteratorObject<Span>,
+): Generator<TextEdit> {
+  const sorted = statements.toArray();
+  if (sorted.length === 0) {
+    return;
+  }
+
+  const { code } = source;
+  sorted.sort((left, right) => left.start - right.start);
+
+  for (const run of groupAdjacentStatements(source, sorted)) {
+    const [first] = run;
+    const last = run.at(-1) ?? first;
+    const prevEnd = skipTriviaBackward(source, first.start);
+    const nextStart = skipTriviaForward(source, last.end);
     const needsAsiGuard =
-      prevTok !== -1 &&
-      !ASI_SAFE_PREV_TOKENS.has(tokens.kind(prevTok)) &&
-      nextTok !== -1 &&
-      ASI_CONTINUATION_TOKENS.has(tokens.kind(nextTok));
+      prevEnd > source.contentStart &&
+      !ASI_SAFE_PREV_CHARS.has(code[prevEnd - 1]!) &&
+      nextStart < code.length &&
+      isAsiContinuationStart(code, nextStart);
 
-    return run.map((stmt) => {
+    for (const stmt of run) {
       if (needsAsiGuard && stmt === last) {
-        return { start: stmt.start, end: stmt.end, replacement: ";" };
+        yield { start: stmt.start, end: stmt.end, replacement: ";" };
+        continue;
       }
-      const fullLine = getFullLineRemovalSpan(code, stmt.start, stmt.end, comments);
-      return fullLine
+      const fullLine = getFullLineRemovalSpan(source, stmt.start, stmt.end);
+      yield fullLine
         ? { start: fullLine.start, end: fullLine.end, replacement: "" }
-        : createRemovalEdit(tokens, stmt.start, stmt.end);
-    });
-  });
+        : createRemovalEdit(source, stmt.start, stmt.end);
+    }
+  }
+}
+
+function* collectCandidateBindings(prunable: PrunableBindings): Generator<Binding> {
+  for (const entry of prunable.imports) {
+    if (entry.namespaceSpec?.binding) {
+      yield entry.namespaceSpec.binding;
+    }
+    yield* entry.namedSpecs
+      .values()
+      .map((named) => named.binding)
+      .filter((binding): binding is Binding => binding !== undefined);
+  }
+  yield* prunable.importEquals.values().map((entry) => entry.binding);
+  for (const requireVar of prunable.requireVars) {
+    for (const declarator of requireVar.declarators) {
+      if (declarator.kind === "identifier") {
+        yield declarator.binding;
+      } else {
+        yield* declarator.boundProps.values().map((prop) => prop.binding);
+      }
+    }
+  }
 }
 
 /**
@@ -415,65 +580,39 @@ function finalizeStatementRemovals(
  * whose references were all folded, while preserving token boundaries,
  * ASI statement boundaries, rest-destructuring semantics, and kept comments.
  */
-export function planPruningEdits(
-  file: SourceFile,
-  targetImports: readonly Import[],
-  requireVars: readonly PrunableRequireVar[],
-  requireBindings: readonly Binding[],
+export function* planPruningEdits(
+  source: SourceContext,
+  prunable: PrunableBindings,
   foldedSpans: readonly Span[],
-): readonly TextEdit[] {
-  const importBindings = targetImports.flatMap((imp) =>
-    imp.local?.has(BindingFlags.ValueImport) ? [imp.local] : [],
-  );
-
-  const unusedBindings = collectUnusedBindings(
-    [...importBindings, ...requireBindings],
-    foldedSpans,
-  );
+): Generator<TextEdit> {
+  const unusedBindings = collectUnusedBindings(collectCandidateBindings(prunable), foldedSpans);
   if (unusedBindings.size === 0) {
-    return [];
+    return;
   }
 
-  const importDeclarations = Array.from(
-    new Set(
-      targetImports.flatMap((imp) => {
-        if (imp.kind !== "named" && imp.kind !== "namespace") {
-          return [];
-        }
-        const parent = file.parentOf(imp.node);
-        return is.ImportDeclaration(parent) ? [parent] : [];
-      }),
-    ),
+  const prepared = prepareSource(source);
+
+  const removableImportEquals = prunable.importEquals
+    .values()
+    .filter(({ decl, binding }) => !isInsideSpan(decl, foldedSpans) && unusedBindings.has(binding))
+    .map(({ decl }) => decl);
+
+  const importPlans = prunable.imports.map((entry) =>
+    planImportPrune(prepared, entry, unusedBindings, foldedSpans),
   );
 
-  const importEqualsStatements = targetImports.flatMap((imp): TSImportEqualsDeclaration[] =>
-    imp.kind === "importEquals" &&
-    is.TSImportEqualsDeclaration(imp.node) &&
-    imp.local !== null &&
-    !isInsideSpan(imp.node, foldedSpans) &&
-    unusedBindings.has(imp.local)
-      ? [imp.node]
-      : [],
+  const requirePlans = prunable.requireVars.map((requireVar) =>
+    planRequireVarPrune(prepared, requireVar, unusedBindings, foldedSpans),
   );
 
-  const importPlans = importDeclarations.map((decl) =>
-    planImportPrune(file, decl, unusedBindings, foldedSpans),
+  yield* Iterator.concat(importPlans, requirePlans).flatMap((plan) => plan.edits);
+
+  const statementRemovals = Iterator.concat(
+    Iterator.concat(importPlans, requirePlans)
+      .map((plan) => plan.statement)
+      .filter((statement): statement is Span => statement !== undefined),
+    removableImportEquals,
   );
 
-  const requirePlans = requireVars.map((requireVar) =>
-    planRequireVarPrune(file, requireVar, unusedBindings, foldedSpans),
-  );
-
-  const statementRemovals = [
-    ...importPlans.flatMap((plan) => (plan.statement ? [plan.statement] : [])),
-    ...importEqualsStatements,
-    ...requirePlans.flatMap((plan) => (plan.statement ? [plan.statement] : [])),
-  ];
-
-  const partialEdits = [
-    ...importPlans.flatMap((plan) => plan.edits),
-    ...requirePlans.flatMap((plan) => plan.edits),
-  ];
-
-  return [...partialEdits, ...finalizeStatementRemovals(file, statementRemovals)];
+  yield* finalizeStatementRemovals(prepared, statementRemovals);
 }

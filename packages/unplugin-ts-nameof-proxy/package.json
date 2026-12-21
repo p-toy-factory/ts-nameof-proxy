@@ -17,6 +17,9 @@
   ],
   "sideEffects": false,
   "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -82,9 +85,10 @@
     "test:e2e": "vitest run tests/e2e"
   },
   "dependencies": {
+    "@swc-next/parser": "^0.12.0",
+    "@swc-next/walker": "^0.12.0",
     "magic-string": "^1.5.1",
-    "unplugin": "^3.8.0",
-    "yuku": "^0.30.2"
+    "unplugin": "^3.8.0"
   },
   "devDependencies": {
     "@jridgewell/trace-mapping": "^0.3.31",
